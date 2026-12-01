@@ -35,6 +35,7 @@ models/loaded_audio/
 *.txt
 !requirements.txt
 !METRICS_GUIDE.txt
+!constraints.txt
 *.ipynb_checkpoints
 **/.ipynb_checkpoints/
 .DS_Store
@@ -43,6 +44,7 @@ miniconda.sh
 miniconda.exe
 ffmpeg.exe
 ffprobe.exe
+ffmpeg-shared/
 
 # Локальный запуск
 settings.json

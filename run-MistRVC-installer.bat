@@ -23,6 +23,8 @@ call :install_dependencies
 if errorlevel 1 goto :error
 call :download_ffmpeg
 if errorlevel 1 goto :error
+call :install_ffmpeg_shared
+if errorlevel 1 goto :error
 call :verify_installation
 if errorlevel 1 goto :error
 
@@ -86,19 +88,22 @@ if not "!NVIDIA_GPUS!"=="0" set "TORCH_BACKEND=cu128"
 
 echo  PyTorch: %TORCH_BACKEND%
 
-"%ENV_DIR%\python.exe" -m pip install --upgrade pip setuptools
+"%ENV_DIR%\python.exe" -m pip install --upgrade pip "setuptools<82"
 if errorlevel 1 exit /b 1
 
 if /i "%TORCH_BACKEND%"=="cpu" (
-    echo Installing PyTorch (CPU)...
-    "%ENV_DIR%\python.exe" -m pip install torch==2.11 torchaudio==2.11 torchcodec==0.11 --index-url https://download.pytorch.org/whl/cpu
+    echo Installing PyTorch ^(CPU^)...
+        "%ENV_DIR%\python.exe" -m pip install torch==2.11 torchaudio==2.11 torchvision==0.26 --index-url https://download.pytorch.org/whl/cpu
 ) else (
-    echo Installing PyTorch (CUDA)...
-    "%ENV_DIR%\python.exe" -m pip install torch==2.11 torchaudio==2.11 torchcodec==0.11 --index-url https://download.pytorch.org/whl/cu128
+    echo Installing PyTorch ^(CUDA^)...
+        "%ENV_DIR%\python.exe" -m pip install torch==2.11 torchaudio==2.11 torchvision==0.26 --index-url https://download.pytorch.org/whl/cu128
 )
 if errorlevel 1 exit /b 1
 
-"%ENV_DIR%\python.exe" -m pip install -r "%PRINCIPAL%\requirements.txt"
+"%ENV_DIR%\python.exe" -m pip install torchcodec==0.11 --index-url https://download.pytorch.org/whl/cpu
+if errorlevel 1 exit /b 1
+
+"%ENV_DIR%\python.exe" -m pip install -r "%PRINCIPAL%\requirements.txt" -c "%PRINCIPAL%\constraints.txt"
 if errorlevel 1 exit /b 1
 
 echo Dependencies installed.
@@ -126,10 +131,29 @@ echo ffmpeg and ffprobe downloaded.
 echo.
 exit /b 0
 
+:install_ffmpeg_shared
+if exist "%ENV_DIR%\Library\bin\ffmpeg-shared.ok" (
+    echo Shared FFmpeg is already installed. Skipping.
+    exit /b 0
+)
+echo Downloading shared FFmpeg 8 for torchcodec...
+powershell -NoProfile -Command "& {$ProgressPreference='SilentlyContinue'; Invoke-WebRequest -Uri 'https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-n8.1-latest-win64-gpl-shared-8.1.zip' -OutFile 'ffmpeg-shared.zip'}"
+if not exist "ffmpeg-shared.zip" goto :download_error
+powershell -NoProfile -Command "& {Expand-Archive -Path 'ffmpeg-shared.zip' -DestinationPath 'ffmpeg-shared' -Force}"
+powershell -NoProfile -Command "& {Get-ChildItem -Path 'ffmpeg-shared' -Recurse -Filter '*.dll' | Where-Object { $_.Name -match '^(av|sw)' } | Copy-Item -Destination '%ENV_DIR%\Library\bin' -Force}"
+if not exist "%ENV_DIR%\Library\bin\avcodec-62.dll" goto :download_error
+echo ok > "%ENV_DIR%\Library\bin\ffmpeg-shared.ok"
+del ffmpeg-shared.zip
+rmdir /s /q ffmpeg-shared
+echo Shared FFmpeg installed.
+echo.
+exit /b 0
+
+
 :verify_installation
 cls
 echo Checking the installation...
-"%ENV_DIR%\python.exe" -c "import torch, torchaudio, torchcodec, numpy, scipy, sklearn, librosa, soundfile, gradio, faiss, omegaconf, gdown"
+"%ENV_DIR%\python.exe" -c "import torch, torchaudio, torchcodec, torchvision, numpy, scipy, sklearn, librosa, soundfile, gradio, faiss, omegaconf, gdown"
 if errorlevel 1 goto :verify_error
 echo All packages are available.
 echo.
@@ -142,7 +166,7 @@ if %errorlevel% equ 0 (
         echo WARNING: CUDA is unavailable, although an NVIDIA GPU was detected.
         echo   Update the driver from https://www.nvidia.com
     ) else (
-        echo The application will run on the CPU (much slower).
+        echo The application will run on the CPU ^(much slower^).
     )
 )
 echo.

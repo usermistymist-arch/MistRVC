@@ -94,22 +94,22 @@ install_dependencies() {
     echo "Installing dependencies. This may take a while..."
     local env_python="$ENV_DIR/bin/python"
 
-    "$env_python" -m pip install --upgrade pip setuptools
+    "$env_python" -m pip install --upgrade pip "setuptools<82"
 
     if [ "$TORCH_DEVICE" = "cuda" ]; then
         echo "Installing PyTorch (CUDA, cu128)..."
-        "$env_python" -m pip install torch==2.11 torchaudio==2.11 torchcodec==0.11 \
+        "$env_python" -m pip install torch==2.11 torchaudio==2.11 torchvision==0.26 torchcodec==0.11 \
             --index-url https://download.pytorch.org/whl/cu128
     elif [ "$OS_NAME" = "Linux" ]; then
         echo "Installing PyTorch (CPU)..."
-        "$env_python" -m pip install torch==2.11 torchaudio==2.11 torchcodec==0.11 \
+        "$env_python" -m pip install torch==2.11 torchaudio==2.11 torchvision==0.26 torchcodec==0.11 \
             --index-url https://download.pytorch.org/whl/cpu
     else
         echo "Installing PyTorch (CPU/MPS)..."
-        "$env_python" -m pip install torch==2.11 torchaudio==2.11 torchcodec==0.11
+        "$env_python" -m pip install torch==2.11 torchaudio==2.11 torchvision==0.26 torchcodec==0.11 --index-url https://download.pytorch.org/whl/cpu
     fi
 
-    "$env_python" -m pip install -r "$PRINCIPAL/requirements.txt"
+    "$env_python" -m pip install -r "$PRINCIPAL/requirements.txt" -c "$PRINCIPAL/constraints.txt"
     echo "Dependencies installed."
     echo
 }
@@ -149,7 +149,7 @@ ffmpeg_manual_error() {
 
 verify_installation() {
     echo "Checking the installation..."
-    "$ENV_DIR/bin/python" -c "import torch, torchaudio, torchcodec, numpy, scipy, sklearn, librosa, soundfile, gradio, faiss, omegaconf, gdown"
+    "$ENV_DIR/bin/python" -c "import torch, torchaudio, torchcodec, torchvision, numpy, scipy, sklearn, librosa, soundfile, gradio, faiss, omegaconf, gdown"
     if "$ENV_DIR/bin/python" -c "import torch; exit(0 if torch.cuda.is_available() else 1)"; then
         echo "CUDA is available; voice conversion will use the GPU."
     elif [ "$TORCH_DEVICE" = "cuda" ]; then

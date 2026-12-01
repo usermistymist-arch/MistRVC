@@ -56,7 +56,7 @@ if "%INTERNET_AVAILABLE%"=="0" (
 set "APP_EXIT_CODE=!errorlevel!"
 if not "!APP_EXIT_CODE!"=="0" (
     echo.
-    echo Error: the application failed to start (exit code !APP_EXIT_CODE!).
+    echo Error: the application failed to start ^(exit code !APP_EXIT_CODE!^).
 )
 echo.
 pause

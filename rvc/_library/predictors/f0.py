@@ -5,8 +5,17 @@ import torch
 import torchcrepe
 from scipy.signal import resample_poly
 from torchfcpe import spawn_bundled_infer_model
+from torchfcpe import tools as fcpe_tools
 
 from rvc._library.predictors.rmvpe import RMVPE
+
+
+def _silence_fcpe_print(*args, **kwargs):
+    """Заглушка для служебных print внутри torchfcpe.tools."""
+    return None
+
+
+fcpe_tools.print = _silence_fcpe_print
 
 
 def median_interp_pitch(f0):
@@ -145,11 +154,52 @@ class CREPEF0:
 
 
 class FCPEF0:
+    # Тональности TTA. Ноль обязателен и идёт первым: по этому проходу
+    # определяется, какие кадры считать глухими.
+    KEY_SHIFTS = (0, -12, 12, -24, 24)
+
     def __init__(self, device, sample_rate=16000, hop_size=160):
         self.device = device
         self.sample_rate = sample_rate
         self.hop_size = hop_size
         self.model = spawn_bundled_infer_model(self.device)
+
+    @staticmethod
+    def _ensemble(f0s, shifts, uv_penalty=12.0):
+        """Покадровый выбор тональности динамическим программированием:
+        штраф за глухой кадр и за скачок высоты между соседними кадрами."""
+        f0s = np.nan_to_num(f0s, nan=0.0, posinf=0.0, neginf=0.0)
+        f0s = f0s / np.power(2.0, np.asarray(shifts, dtype=np.float64) / 12.0)
+        with np.errstate(divide="ignore"):
+            notes = np.log2(np.where(f0s > 0, f0s, 1e-30) / 440.0) * 12 + 69
+        notes[f0s <= 0] = 0.0
+        notes[notes < 0] = 0.0
+        uv = notes <= 0
+        pen = float(uv_penalty) ** 2
+        n, k = notes.shape
+        dp = np.zeros((n, k))
+        back = np.zeros((n, k), dtype=np.int32)
+        dp[0] = uv[0] * pen
+        for t in range(1, n):
+            diff = (
+                (notes[t - 1][:, None] - notes[t][None, :])
+                * (~uv[t - 1])[:, None]
+                * (~uv[t])[None, :]
+            )
+            cost = (
+                np.maximum(diff**2 - 0.5, 0.0)
+                + pen * uv[t][None, :]
+                + uv[t - 1][:, None] * (~uv[t])[None, :] * pen * 2
+            )
+            total = dp[t - 1][:, None] + cost
+            back[t] = np.argmin(total, axis=0)
+            dp[t] = total[back[t], np.arange(k)]
+        out = np.zeros(n, dtype=np.float32)
+        choice = int(np.argmin(dp[-1]))
+        for t in range(n - 1, -1, -1):
+            out[t] = f0s[t, choice]
+            choice = int(back[t, choice])
+        return out
 
     def get_f0(
         self, audio, f0_min=61, f0_max=2218, p_len=None, use_interpolation=False
@@ -159,26 +209,36 @@ class FCPEF0:
 
         if not torch.is_tensor(audio):
             audio = torch.from_numpy(audio)
+        wav = audio.float().to(self.device).unsqueeze(0).unsqueeze(-1)
 
-        f0 = (
-            self.model.infer(
-                wav=audio.float().to(self.device).unsqueeze(0),
-                sr=self.sample_rate,
-                decoder_mode="local_argmax",
-                threshold=0.006,
-                f0_min=f0_min,
-                f0_max=f0_max,
-                interp_uv=use_interpolation,
-                output_interp_target_length=p_len,
-                return_uv=False,
-                test_time_augmentation=True,
-                tta_uv_penalty=12.0,
-                tta_key_shifts=[-24, -12, 0, 12, 24],
-                tta_use_origin_uv=True,
+        # Проходы последовательные, не батчем: пик VRAM как у обычного FCPE.
+        passes = []
+        with torch.no_grad():
+            for shift in self.KEY_SHIFTS:
+                mel = self.model.wav2mel(wav, self.sample_rate, keyshift=shift)
+                f0 = self.model.model.infer(
+                    mel, decoder="local_argmax", threshold=0.006
+                )
+                passes.append(f0[0, :, 0].cpu().numpy())
+        f0s = np.stack(passes, axis=1).astype(np.float64)
+
+        f0 = self._ensemble(f0s, self.KEY_SHIFTS)
+        # Глухие кадры берём из нулевого прохода: не «озвучиваем» вдохи и шум,
+        # которые базовый проход услышал как тишину.
+        f0[f0s[:, 0] < f0_min] = 0
+        f0 = np.minimum(f0, f0_max)
+
+        if use_interpolation:
+            voiced = np.flatnonzero(f0 > 0)
+            if voiced.size:
+                f0 = np.interp(np.arange(len(f0)), voiced, f0[voiced])
+
+        return (
+            torch.nn.functional.interpolate(
+                torch.from_numpy(f0).float().view(1, 1, -1),
+                size=int(p_len),
+                mode="nearest",
             )
-            .squeeze()
-            .cpu()
+            .view(-1)
             .numpy()
         )
-
-        return f0
