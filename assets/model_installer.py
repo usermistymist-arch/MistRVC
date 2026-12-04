@@ -12,10 +12,10 @@ from assets.pretrains import (
     rate_label,
 )
 
-PREDICTORS = "https://huggingface.co/Politrees/RVC_resources/resolve/main/predictors/"
-EMBEDDERS = (
-    "https://huggingface.co/Politrees/RVC_resources/resolve/main/embedders/pytorch/"
+PREDICTORS = (
+    "https://huggingface.co/user-misty-mist/MistRVC_resources/resolve/main/predictors/"
 )
+EMBEDDERS = "https://huggingface.co/user-misty-mist/MistRVC_resources/resolve/main/embedders/pytorch/"
 
 # Корень репозитория, а не текущий каталог: обучение идёт в подпроцессах с cwd = корень.
 PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))

@@ -17,9 +17,7 @@ from gradio_ui.common import (
 
 EMBEDDERS_DIR = os.path.join(PROJECT_ROOT, "assets", "models", "embedders")
 EMBEDDER_PATH = os.path.join(EMBEDDERS_DIR, "contentvec_base.pt")
-EMBEDDER_BASE_URL = (
-    "https://huggingface.co/Politrees/RVC_resources/resolve/main/embedders/pytorch/"
-)
+EMBEDDER_BASE_URL = "https://huggingface.co/user-misty-mist/MistRVC_resources/resolve/main/embedders/pytorch/"
 EMBEDDER_MODELS = [
     "contentvec_base.pt",
     "hubert_base.pt",

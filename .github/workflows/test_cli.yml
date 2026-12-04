@@ -81,12 +81,12 @@ jobs:
 
     - name: Install RVC models
       run: |
-        python3 -m rvc.inference.modules.model_manager "https://huggingface.co/Politrees/Victor_Tsoi/resolve/main/Victor_Tsoi.zip?download=true" "Tsoi"
+        python3 -m rvc.inference.modules.model_manager "https://huggingface.co/user-misty-mist/MistRVC_resources/resolve/main/tests/Victor_Tsoi.zip?download=true" "Tsoi"
 
     - name: Set up test audio
       run: |
         mkdir -p audio
-        wget https://huggingface.co/Politrees/audio_for_test/resolve/main/BritishEnglishUKTest5.mp3 -O audio/test.mp3
+        wget https://huggingface.co/user-misty-mist/MistRVC_resources/resolve/main/tests/BritishEnglishUKTest5.mp3 -O audio/test.mp3
 
     - name: Run rvc script (дефолты CLI = настройки UI)
       run: |
