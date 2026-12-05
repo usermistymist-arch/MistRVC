@@ -42,3 +42,8 @@ def require_training_logs_dir() -> str:
         )
     os.makedirs(path, exist_ok=True)
     return path
+
+
+def is_colab_drive_path(path) -> bool:
+    """Путь внутри FUSE-монтирования Google Drive (rename там ненадёжен)."""
+    return os.path.abspath(path).startswith(COLAB_DRIVE_MOUNT + os.sep)

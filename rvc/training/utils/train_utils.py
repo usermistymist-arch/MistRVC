@@ -1,4 +1,6 @@
 import os
+import shutil
+import tempfile
 from collections import OrderedDict
 
 import torch
@@ -49,12 +51,30 @@ def save_checkpoint(net_g, optim_g, net_d, optim_d, epoch, checkpoint_path):
         ".weight_g",
     )
 
-    # Атомарная запись: сначала во временный файл, затем замена. Краш или
-    # остановка посреди записи не оставит обрезанный checkpoint.pth — старый
-    # файл переживёт сбой, и продолжение обучения не сломается.
-    tmp_path = checkpoint_path + ".tmp"
-    torch.save(checkpoint_data, tmp_path)
-    os.replace(tmp_path, checkpoint_path)
+    from assets.env_paths import is_colab_drive_path
+
+    if is_colab_drive_path(checkpoint_path):
+        # Google Drive в Colab — FUSE-монтирование, а не настоящий диск.
+        # os.replace поверх существующего файла там эмулируется через Drive API
+        # и «теряет» старую версию: она всплывает в корне MyDrive и копит квоту.
+        # Поэтому на Drive пишем без rename: сериализуем во временный файл на
+        # локальном диске, затем копируем содержимое в checkpoint.pth
+        fd, tmp_local = tempfile.mkstemp(suffix=".checkpoint.tmp")
+        os.close(fd)
+        try:
+            torch.save(checkpoint_data, tmp_local)
+            shutil.copyfile(tmp_local, checkpoint_path)
+        finally:
+            try:
+                os.remove(tmp_local)
+            except OSError:
+                pass
+    else:
+        # Настоящий диск (локально, Kaggle): атомарная запись через замену.
+        # Краш или остановка посреди записи не оставит обрезанный checkpoint.pth.
+        tmp_path = checkpoint_path + ".tmp"
+        torch.save(checkpoint_data, tmp_path)
+        os.replace(tmp_path, checkpoint_path)
     print(f"▸ Сохранён чекпоинт: '{os.path.basename(checkpoint_path)}'", flush=True)
 
 
