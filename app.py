@@ -80,15 +80,15 @@ RUN_FROM_JUPYTER_NOTEBOOKS = colab_check() or kaggle_check()
 
 
 def check_uvr() -> tuple[str, str, str, Any]:
-    """Проверяет, доступен ли встроенный UVR (нужен установленный PolUVR)."""
+    """Проверяет, доступен ли встроенный PolUVR (разделение аудио)."""
     try:
         from gradio_ui.uvr import uvr_tab
 
-        return "UVR", "", "", uvr_tab
+        return "PolUVR", "", "", uvr_tab
     except Exception:
         return (
-            "UVR (!)",
-            "UVR недоступен: не установлен PolUVR или его зависимости.",
+            "PolUVR (!)",
+            "PolUVR недоступен: не установлен PolUVR или его зависимости.",
             traceback.format_exc(),
             None,
         )
@@ -201,7 +201,7 @@ if __name__ == "__main__":
     print(f"╚{'═' * 42}╝\n")
 
     if uvr_ui is None:
-        print("[!] UVR: импорт не удался, вкладка UVR будет отключена!")
+        print("[!] PolUVR: импорт не удался, вкладка PolUVR будет отключена!")
 
     print("Запуск интерфейса MistRVC. Подождите...")
     if is_offline_mode():

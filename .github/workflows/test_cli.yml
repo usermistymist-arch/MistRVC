@@ -129,7 +129,7 @@ jobs:
 
     - name: Smoke import UI и обучение
       run: |
-        python3 -c "import app; print('app import OK; UVR доступен:', app.uvr_ui is not None)"
+        python3 -c "import app; print('app import OK; PolUVR доступен:', app.uvr_ui is not None)"
         python3 -m rvc.training.train --help > /dev/null && echo "train CLI OK"
 
     - name: List output files

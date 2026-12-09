@@ -1,4 +1,4 @@
-"""Вкладка «UVR»: разделение аудио на стемы.
+"""Вкладка «PolUVR»: разделение аудио на стемы.
 
 Логика взята из PolUVR (`PolUVR/utils/app.py`) и встроена в проект:
 тот же `Separator`, те же модели и параметры, но вместо пяти вкладок —
@@ -140,7 +140,7 @@ def _separate(
         raise gr.Error("Выберите модель.")
 
     base_name = os.path.splitext(os.path.basename(audio_path))[0]
-    print(f"\nUVR [{arch}] — {base_name} — {model_key}")
+    print(f"\nPolUVR [{arch}] — {base_name} — {model_key}")
 
     if arch == "Roformer":
         model_filename, extra = (
@@ -236,7 +236,7 @@ def _separate(
         print(f"Готово: {', '.join(results)}")
         yield _stem_results(results, out_dir)
     except Exception as error:
-        raise gr.Error(f"Ошибка разделения ({arch}): {error}") from error
+        raise gr.Error(f"Ошибка разделения PolUVR ({arch}): {error}") from error
     finally:
         gc.collect()
         if torch.cuda.is_available():

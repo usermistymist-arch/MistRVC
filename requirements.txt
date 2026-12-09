@@ -11,7 +11,7 @@ soxr==1.1.0
 torchfcpe==0.0.4
 torchcrepe==0.0.24
 
-# === UVR ===
+# === PolUVR ===
 PolUVR[gpu]==1.11.0; sys_platform == 'linux' or sys_platform == 'win32'
 PolUVR[cpu]==1.11.0; sys_platform == 'darwin'
 
