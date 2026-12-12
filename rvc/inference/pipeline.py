@@ -1,3 +1,4 @@
+import logging
 import os
 
 import faiss
@@ -246,8 +247,6 @@ class VC:
                 index = faiss.read_index(file_index)
                 big_npy = index.reconstruct_n(0, index.ntotal)
             except Exception as error:
-                import logging
-
                 logging.warning(
                     f"Не удалось загрузить индекс FAISS: {error}. Инференс продолжится без него."
                 )

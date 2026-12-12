@@ -58,14 +58,14 @@ jobs:
       run: |
         python3 - <<'PY'
         import numpy as np
-        from rvc.inference.infer import _noise_gate
+        from rvc.inference.postprocess import noise_gate
 
         sr = 40000
         rng = np.random.default_rng(0)
         quiet = (rng.standard_normal(sr) * 1e-4).astype(np.float32)   # ~ -80 dBFS
         tone = (0.2 * np.sin(2 * np.pi * 220 * np.arange(sr) / sr)).astype(np.float32)
         x = np.concatenate([quiet, tone, quiet])
-        y = _noise_gate(x, sr)
+        y = noise_gate(x, sr)
         assert y.shape == x.shape, "длина изменилась"
         assert np.isfinite(y).all()
         m = sr // 2
@@ -73,9 +73,9 @@ jobs:
         assert np.abs(y[-m:]).max() < 1e-6, "шум справа не подавлен"
         mid = slice(sr + sr // 4, 2 * sr - sr // 4)
         assert np.allclose(y[mid], x[mid], atol=1e-6), "полезный сигнал искажён"
-        assert np.abs(_noise_gate(quiet, sr)).max() < 1e-6, "тихий файл не обнулён"
+        assert np.abs(noise_gate(quiet, sr)).max() < 1e-6, "тихий файл не обнулён"
         loud = (0.2 * rng.standard_normal(3 * sr)).astype(np.float32)
-        assert np.allclose(_noise_gate(loud, sr), loud, atol=1e-6), "громкий файл изменён"
+        assert np.allclose(noise_gate(loud, sr), loud, atol=1e-6), "громкий файл изменён"
         print("noise gate OK")
         PY
 

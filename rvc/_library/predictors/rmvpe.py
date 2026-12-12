@@ -2,7 +2,6 @@ import numpy as np
 import torch
 import torch.nn.functional as F
 from librosa.filters import mel
-from scipy.signal import medfilt
 from torch import nn
 
 N_MELS = 128
@@ -773,16 +772,6 @@ class RMVPE:
         f0[f0 == 10] = 0
         return f0
 
-    def infer_from_audio(self, audio, thred=0.03):
-        audio = torch.from_numpy(audio).float().to(self.device).unsqueeze(0)
-        mel = self.mel_extractor(audio, center=True)
-        hidden = self.mel2hidden(mel)
-        hidden = hidden.squeeze(0).cpu().numpy()
-        if self.hpa:
-            hidden = hidden.astype(np.float32)
-        f0 = self.decode(hidden, thred=thred)
-        return f0
-
     def infer_from_audio_conf(self, audio, thred=0.03):
         audio = torch.from_numpy(audio).float().to(self.device).unsqueeze(0)
         mel = self.mel_extractor(audio, center=True)
@@ -796,14 +785,6 @@ class RMVPE:
         f0[f0 == 10] = 0
         conf[f0 == 0] = 0.0
         return f0, conf
-
-    def infer_from_audio_medfilt(
-        self, audio, thred=0.03, f0_min=61, f0_max=2218, window_size=3
-    ):
-        f0 = self.infer_from_audio(audio, thred)
-        f0[(f0 < f0_min) | (f0 > f0_max)] = 0
-        smoothed_f0 = medfilt(f0, kernel_size=window_size)
-        return smoothed_f0
 
     def to_local_average_cents(self, salience, thred=0.05):
         center = np.argmax(salience, axis=1)

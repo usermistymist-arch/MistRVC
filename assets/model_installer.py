@@ -4,6 +4,7 @@ import re
 import requests
 from tqdm import tqdm
 
+from assets.paths import EMBEDDERS_DIR, PREDICTORS_DIR, PRETRAINS_DIR
 from assets.pretrains import BASE_URL as PRETRAINS_BASE_URL
 from assets.pretrains import (
     PRETRAINS,
@@ -17,12 +18,6 @@ PREDICTORS = (
 )
 EMBEDDERS = "https://huggingface.co/user-misty-mist/MistRVC_resources/resolve/main/embedders/pytorch/"
 
-# Корень репозитория, а не текущий каталог: обучение идёт в подпроцессах с cwd = корень.
-PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-
-PREDICTORS_DIR = os.path.join(PROJECT_ROOT, "assets", "models", "predictors")
-EMBEDDERS_DIR = os.path.join(PROJECT_ROOT, "assets", "models", "embedders")
-PRETRAINS_DIR = os.path.join(PROJECT_ROOT, "assets", "models", "pretrains")
 
 # Создаем папки, если их нет
 os.makedirs(PREDICTORS_DIR, exist_ok=True)

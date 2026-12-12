@@ -4,6 +4,8 @@ import pathlib
 
 import torch
 
+from assets.paths import TRAIN_CONFIGS_DIR
+
 
 class Config:
     def __init__(self):
@@ -44,7 +46,7 @@ class Config:
 
 
 def generate_config(config_save_path, sample_rate):
-    config_path = os.path.join("rvc", "training", "configs", f"{sample_rate}.json")
+    config_path = os.path.join(TRAIN_CONFIGS_DIR, f"{sample_rate}.json")
     if not pathlib.Path(config_save_path).exists():
         with (
             open(config_save_path, "w", encoding="utf-8") as f,

@@ -6,55 +6,48 @@ from datetime import datetime
 
 import gradio as gr
 
+from assets.paths import LOADED_AUDIO_DIR, RVC_OUTPUT_DIR
 from gradio_ui.common import (
-    LOADED_AUDIO_DIR,
     OUTPUT_FORMATS,
-    RVC_OUTPUT_DIR,
     conversion_settings,
     list_loaded_audio,
     loaded_audio_select,
     model_select,
     pitch_slider,
     process_file_upload,
+    read_speakers,
     refresh_loaded_audio,
-    swap_buttons,
-    swap_visibility,
+    wire_file_or_path,
 )
 from gradio_ui.settings import DEFAULT_SETTINGS, update_filename_template
 
 
 def _get_speaker_update(model_name: str):
-    """Читает speakers.txt и возвращает gr.update для dropdown speaker_id."""
-    from gradio_ui.common import RVC_MODELS_DIR
+    """Обновление dropdown speaker_id: виден только при двух и более спикерах."""
+    names = read_speakers(model_name)
+    if len(names) > 1:
+        return gr.update(visible=True, choices=names, value=names[0])
+    return gr.update(visible=False, value=None)
 
-    if not model_name:
-        return gr.update(visible=False, value=None)
 
-    model_dir = os.path.join(RVC_MODELS_DIR, model_name)
-    if not os.path.isdir(model_dir):
-        return gr.update(visible=False, value=None)
+def _normalized_template(name_template) -> str:
+    """Шаблон имени: пустой заменяется дефолтным; сохранённый = использованный."""
+    template = (name_template or "").strip()
+    template = template or DEFAULT_SETTINGS["infer_name_template"]
+    update_filename_template(template)
+    return template
 
-    speakers_path = os.path.join(model_dir, "speakers.txt")
-    if not os.path.exists(speakers_path):
-        return gr.update(visible=False, value=None)
 
-    try:
-        speaker_names = []
-        with open(speakers_path, encoding="utf-8") as f:
-            for line in f:
-                line = line.strip()
-                if "=" in line:
-                    name = line.split("=", 1)[1].strip()
-                    speaker_names.append(name)
-
-        if len(speaker_names) > 1:
-            return gr.update(
-                visible=True, choices=speaker_names, value=speaker_names[0]
-            )
-        else:
-            return gr.update(visible=False, value=None)
-    except Exception:
-        return gr.update(visible=False, value=None)
+def _resolve_speaker(rvc_model, speaker_id) -> tuple[int, str]:
+    """ID спикера и его имя: имя из speakers.txt -> номер строки, иначе 0."""
+    if speaker_id is None:
+        return 0, ""
+    if not isinstance(speaker_id, str):
+        return int(speaker_id), ""
+    names = read_speakers(rvc_model)
+    if speaker_id in names:
+        return names.index(speaker_id), speaker_id
+    return 0, ""
 
 
 def _unique_batch_dir() -> str:
@@ -83,29 +76,8 @@ def _convert(
 ):
     from rvc.inference.infer import rvc_infer
 
-    # Шаблон из аккордеона: с каким нажали «Конвертировать» — тот и сохраняем.
-    # Пустой/пробельный шаблон заменяется дефолтным, чтобы не записать пустышку.
-    filename_template = (name_template or "").strip() or DEFAULT_SETTINGS[
-        "infer_name_template"
-    ]
-    update_filename_template(filename_template)
-
-    # Преобразуем имя спикера в ID и получаем его текстовое имя
-    speaker_id_int = 0
-    speaker_name = ""
-    if speaker_id is not None and isinstance(speaker_id, str):
-        from gradio_ui.common import RVC_MODELS_DIR
-
-        model_dir = os.path.join(RVC_MODELS_DIR, rvc_model)
-        speakers_path = os.path.join(model_dir, "speakers.txt")
-        if os.path.exists(speakers_path):
-            with open(speakers_path, encoding="utf-8") as f:
-                names = [line.split("=", 1)[1].strip() for line in f if "=" in line]
-            if speaker_id in names:
-                speaker_id_int = names.index(speaker_id)
-                speaker_name = speaker_id
-    elif speaker_id is not None:
-        speaker_id_int = int(speaker_id)
+    filename_template = _normalized_template(name_template)
+    speaker_id_int, speaker_name = _resolve_speaker(rvc_model, speaker_id)
 
     return rvc_infer(
         rvc_model=rvc_model,
@@ -139,28 +111,8 @@ def _convert_batch(
 ):
     from rvc.inference.infer import rvc_batch_infer
 
-    # Шаблон из аккордеона: с каким нажали «Конвертировать пакет» — тот и сохраняем.
-    filename_template = (name_template or "").strip() or DEFAULT_SETTINGS[
-        "infer_name_template"
-    ]
-    update_filename_template(filename_template)
-
-    # Преобразуем имя спикера в ID и получаем его текстовое имя
-    speaker_id_int = 0
-    speaker_name = ""
-    if speaker_id is not None and isinstance(speaker_id, str):
-        from gradio_ui.common import RVC_MODELS_DIR
-
-        model_dir = os.path.join(RVC_MODELS_DIR, rvc_model)
-        speakers_path = os.path.join(model_dir, "speakers.txt")
-        if os.path.exists(speakers_path):
-            with open(speakers_path, encoding="utf-8") as f:
-                names = [line.split("=", 1)[1].strip() for line in f if "=" in line]
-            if speaker_id in names:
-                speaker_id_int = names.index(speaker_id)
-                speaker_name = speaker_id
-    elif speaker_id is not None:
-        speaker_id_int = int(speaker_id)
+    filename_template = _normalized_template(name_template)
+    speaker_id_int, speaker_name = _resolve_speaker(rvc_model, speaker_id)
 
     output_dir = _unique_batch_dir()
     summary = rvc_batch_infer(
@@ -214,29 +166,35 @@ def _pick_loaded_audio(label):
     return loaded_audios.get(label, "")
 
 
+def _model_pitch_column():
+    """Колонка «модель + спикер + питч»; общая для одиночной и пакетной вкладок."""
+    with gr.Column(scale=1):
+        with gr.Column(variant="panel"):
+            with gr.Group():
+                rvc_model = model_select()
+
+                speaker_id = gr.Dropdown(
+                    choices=[0],
+                    value=0,
+                    label="Спикер",
+                    visible=False,
+                )
+
+            with gr.Group():
+                rvc_pitch = pitch_slider()
+
+        rvc_model.change(
+            fn=_get_speaker_update,
+            inputs=rvc_model,
+            outputs=speaker_id,
+            api_name=False,
+        )
+    return rvc_model, speaker_id, rvc_pitch
+
+
 def _single_conversion_tab():
     with gr.Row():
-        with gr.Column(scale=1):
-            with gr.Column(variant="panel"):
-                with gr.Group():
-                    rvc_model = model_select()
-
-                    speaker_id = gr.Dropdown(
-                        choices=[0],
-                        value=0,
-                        label="Спикер",
-                        visible=False,
-                    )
-
-                with gr.Group():
-                    rvc_pitch = pitch_slider()
-
-            rvc_model.change(
-                fn=_get_speaker_update,
-                inputs=rvc_model,
-                outputs=speaker_id,
-                api_name=False,
-            )
+        rvc_model, speaker_id, rvc_pitch = _model_pitch_column()
 
         with gr.Column(scale=2, variant="panel"):
             with gr.Column() as upload_file:
@@ -298,29 +256,19 @@ def _single_conversion_tab():
         api_name=False,
     )
 
-    # Обновление кнопок
-    show_upload_button.click(
-        swap_visibility,
-        outputs=[upload_file, enter_local_file, song_input, local_file],
-        api_name=False,
-    )
-    show_enter_button.click(
-        swap_visibility,
-        outputs=[enter_local_file, upload_file, song_input, local_file],
-        api_name=False,
+    # Переключение между загрузкой и вводом пути
+    wire_file_or_path(
+        upload_file,
+        enter_local_file,
+        song_input,
+        local_file,
+        show_upload_button,
+        show_enter_button,
     ).then(
         refresh_loaded_audio,
         outputs=[loaded_audio_dropdown],
         api_name=False,
     )
-    show_upload_button.click(
-        swap_buttons, outputs=[show_upload_button, show_enter_button], api_name=False
-    )
-    show_enter_button.click(
-        swap_buttons, outputs=[show_enter_button, show_upload_button], api_name=False
-    )
-
-    # Обновление списка моделей — внутри model_select().
 
     # Запуск процесса преобразования
     generate_btn.click(
@@ -343,27 +291,7 @@ def _single_conversion_tab():
 
 def _batch_conversion_tab():
     with gr.Row():
-        with gr.Column(scale=1):
-            with gr.Column(variant="panel"):
-                with gr.Group():
-                    rvc_model = model_select()
-
-                    speaker_id = gr.Dropdown(
-                        choices=[0],
-                        value=0,
-                        label="Спикер",
-                        visible=False,
-                    )
-
-                with gr.Group():
-                    rvc_pitch = pitch_slider()
-
-            rvc_model.change(
-                fn=_get_speaker_update,
-                inputs=rvc_model,
-                outputs=speaker_id,
-                api_name=False,
-            )
+        rvc_model, speaker_id, rvc_pitch = _model_pitch_column()
 
         with gr.Column(scale=2, variant="panel"):
             dir_input = gr.Textbox(

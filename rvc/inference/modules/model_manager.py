@@ -5,13 +5,9 @@ import zipfile
 
 import gradio as gr
 
+from assets.paths import RVC_MODELS_DIR as rvc_models_dir
 from rvc.inference.modules.download_source import download_file
 
-# Путь к директории, где будут храниться модели RVC (от корня репозитория)
-PROJECT_ROOT = os.path.dirname(
-    os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-)
-rvc_models_dir = os.path.join(PROJECT_ROOT, "models", "RVC_models")
 os.makedirs(rvc_models_dir, exist_ok=True)
 
 

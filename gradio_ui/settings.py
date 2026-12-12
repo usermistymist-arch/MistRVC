@@ -4,8 +4,7 @@ import os
 import gradio as gr
 
 from assets.notebook_check import colab_check, kaggle_check
-
-_PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+from assets.paths import PROJECT_ROOT
 
 # Настройки там же, где модели обучения: Drive в Colab, working в Kaggle,
 # корень репозитория локально. MISTRVC_SETTINGS_DIR переопределяет.
@@ -14,7 +13,7 @@ if colab_check():
 elif kaggle_check():
     _DEFAULT_SETTINGS_DIR = "/kaggle/working/Models"
 else:
-    _DEFAULT_SETTINGS_DIR = _PROJECT_ROOT
+    _DEFAULT_SETTINGS_DIR = PROJECT_ROOT
 
 SETTINGS_DIR = os.environ.get("MISTRVC_SETTINGS_DIR", _DEFAULT_SETTINGS_DIR)
 SETTINGS_FILE = os.path.join(SETTINGS_DIR, "settings.json")
@@ -41,19 +40,22 @@ AVAILABLE_COLORS = [
 ]
 
 
+def _write_settings(data: dict) -> None:
+    """Единая точка записи settings.json: создаёт каталог при необходимости."""
+    os.makedirs(SETTINGS_DIR, exist_ok=True)
+    with open(SETTINGS_FILE, "w", encoding="utf-8") as f:
+        json.dump(data, f, ensure_ascii=False, indent=2)
+
+
 def load_settings():
-    """Загружает настройки из файла на Google Drive."""
+    """Загружает настройки из settings.json. Отсутствующие ключи восполняются
+    значениями по умолчанию — совместимость со старыми файлами.
+    """
     if os.path.exists(SETTINGS_FILE):
         try:
             with open(SETTINGS_FILE, encoding="utf-8") as f:
-                settings = json.load(f)
-                # Добавляем дефолтное значение шаблона, если его нет в старом файле
-                if "infer_name_template" not in settings:
-                    settings["infer_name_template"] = DEFAULT_SETTINGS[
-                        "infer_name_template"
-                    ]
-                return settings
-        except Exception:
+                return {**DEFAULT_SETTINGS, **json.load(f)}
+        except (json.JSONDecodeError, OSError):
             pass
     return DEFAULT_SETTINGS.copy()
 
@@ -62,18 +64,14 @@ def save_theme_color(color):
     """Сохраняет только цвет темы, не трогая другие настройки."""
     settings = load_settings()
     settings["theme_color"] = color
-    os.makedirs(SETTINGS_DIR, exist_ok=True)
-    with open(SETTINGS_FILE, "w", encoding="utf-8") as f:
-        json.dump(settings, f, ensure_ascii=False, indent=2)
+    _write_settings(settings)
 
 
 def update_filename_template(template: str):
     """Обновляет только шаблон именования, сохраняя остальные настройки."""
     settings = load_settings()
     settings["infer_name_template"] = template
-    os.makedirs(SETTINGS_DIR, exist_ok=True)
-    with open(SETTINGS_FILE, "w", encoding="utf-8") as f:
-        json.dump(settings, f, ensure_ascii=False, indent=2)
+    _write_settings(settings)
     return f"Шаблон сохранён: '{template}'"
 
 

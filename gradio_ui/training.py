@@ -22,6 +22,7 @@ from assets.model_installer import (
     ensure_pretrains,
 )
 from assets.pretrains import NO_PRETRAIN, default_pretrain, pretrain_choices
+from gradio_ui.common import resolve_path
 from gradio_ui.jobs import command, request_stop, run_job
 from rvc.training.utils.probe import MODE_NAMES, locked_probe, read_meta, update_meta
 
@@ -67,6 +68,54 @@ AUDIO_EXTENSIONS = (
     ".webm",
     ".mp4",
 )
+
+
+# Единственный источник порядка параметров обучения: сигнатуры функций,
+# inputs/outputs событий вкладки и ключи data/meta.json:last_run.
+TRAIN_PARAM_ORDER = (
+    "sample_rate",
+    "segment_len",
+    "f0_method",
+    "include_mutes",
+    "normalize",
+    "total_epoch",
+    "save_every_epoch",
+    "batch_size",
+    "pretrain",
+    "pretrain_g",
+    "pretrain_d",
+    "save_to_zip",
+    "save_half",
+    "d_lr_multiplier",
+    "d_grad_max_norm",
+    "d_label_smoothing",
+    "g_lr_multiplier",
+    "g_grad_max_norm",
+    "deterministic",
+)
+# Ключи last_run: всё, кроме частоты и сегмента — они в config.json и dataset.
+LAST_RUN_KEYS = tuple(
+    key for key in TRAIN_PARAM_ORDER if key not in ("sample_rate", "segment_len")
+)
+
+
+# Приведение типов при записи last_run: ключи претрейнов обрабатываются отдельно.
+LAST_RUN_CASTS = {
+    "f0_method": str,
+    "include_mutes": int,
+    "normalize": bool,
+    "total_epoch": int,
+    "save_every_epoch": int,
+    "batch_size": int,
+    "save_to_zip": bool,
+    "save_half": bool,
+    "d_lr_multiplier": float,
+    "d_grad_max_norm": float,
+    "d_label_smoothing": float,
+    "g_lr_multiplier": float,
+    "g_grad_max_norm": float,
+    "deterministic": bool,
+}
 
 
 def _section_hint(code1: str, code2: str):
@@ -147,9 +196,7 @@ def _input_root(model_name: str, files, folder: str) -> str:
         dataset_dir = tempfile.mkdtemp(prefix="mistrvc_dataset_")
         copied = 0
         for item in files:
-            path = getattr(item, "name", None) or (
-                item if isinstance(item, str) else None
-            )
+            path = resolve_path(item)
             if (
                 path
                 and os.path.isfile(path)
@@ -328,11 +375,8 @@ def _probe_state(model_name):
 def _load_training_params(model_name: str) -> dict:
     """Читает параметры последнего запуска обучения из data/meta.json.
 
-    Возвращает словарь с ключами: sample_rate, segment_len, f0_method,
-    include_mutes, normalize, total_epoch, save_every_epoch, batch_size,
-    save_to_zip, save_half, d_lr_multiplier, d_grad_max_norm,
-    d_label_smoothing, g_lr_multiplier, g_grad_max_norm, deterministic,
-    pretrain, pretrain_g, pretrain_d.
+    Частота — из data/config.json, сегмент — из meta.json:dataset,
+    остальное — из meta.json:last_run (ключи LAST_RUN_KEYS).
     Отсутствующие ключи не включаются.
     """
     name = (model_name or "").strip()
@@ -366,136 +410,51 @@ def _load_training_params(model_name: str) -> dict:
             pass
 
     last_run = meta.get("last_run") or {}
-    for key in (
-        "f0_method",
-        "include_mutes",
-        "normalize",
-        "total_epoch",
-        "save_every_epoch",
-        "batch_size",
-        "save_to_zip",
-        "save_half",
-        "d_lr_multiplier",
-        "d_grad_max_norm",
-        "d_label_smoothing",
-        "g_lr_multiplier",
-        "g_grad_max_norm",
-        "deterministic",
-        "pretrain",
-        "pretrain_g",
-        "pretrain_d",
-    ):
+    for key in LAST_RUN_KEYS:
         if key in last_run:
             params[key] = last_run[key]
 
     return params
 
 
-def _restore_training_params(
-    model_name,
-    sample_rate_current,
-    segment_len_current,
-    f0_method_current,
-    include_mutes_current,
-    normalize_current,
-    total_epoch_current,
-    save_every_epoch_current,
-    batch_size_current,
-    pretrain_current,
-    pretrain_g_current,
-    pretrain_d_current,
-    save_to_zip_current,
-    save_half_current,
-    d_lr_multiplier_current,
-    d_grad_max_norm_current,
-    d_label_smoothing_current,
-    g_lr_multiplier_current,
-    g_grad_max_norm_current,
-    deterministic_current,
-):
+def _restore_training_params(model_name, *current):
     """Подставляет параметры последнего запуска для существующей модели.
 
-    Возвращает gr.update для всех полей. Для несуществующих моделей —
-    возвращает gr.update без изменений (или с дефолтами для частоты/сегмента).
+    Порядок аргументов и возвращаемых gr.update задан TRAIN_PARAM_ORDER.
+    Для несуществующих моделей поля не меняются.
     """
+    no_change = (gr.update(),) * len(TRAIN_PARAM_ORDER)
     name = (model_name or "").strip()
-    if not name:
-        return (gr.update(open=True),) + (gr.update(),) * 19
-
-    exp_dir = _exp_dir(name)
-    if not os.path.isdir(exp_dir):
-        return (gr.update(open=True),) + (gr.update(),) * 19
+    if not name or not os.path.isdir(_exp_dir(name)):
+        return (gr.update(open=True), *no_change)
 
     params = _load_training_params(name)
     if not params:
         # Модель существует, но обучения ещё не было — сворачиваем аккордеон
-        return (gr.update(open=False),) + (gr.update(),) * 19
+        return (gr.update(open=False), *no_change)
 
-    # sample_rate: если зафиксирована в config.json — подставляем
-    sample_rate = gr.update()
-    pretrain_update = gr.update(value=params.get("pretrain", pretrain_current))
-    if "sample_rate" in params:
-        rate = params["sample_rate"]
-        if rate in SAMPLE_RATES:
-            sample_rate = gr.update(value=rate)
-            # Программная установка частоты не вызывает sample_rate.change,
-            # поэтому choices претрейнов обновляем здесь же, одним gr.update.
-            choices = pretrain_choices(rate)
-            value = params.get("pretrain", pretrain_current)
-            if value not in choices:
-                value = default_pretrain(rate)
-            pretrain_update = gr.update(choices=choices, value=value)
+    current = dict(zip(TRAIN_PARAM_ORDER, current, strict=True))
+    updates = {}
+    for key in TRAIN_PARAM_ORDER:
+        updates[key] = gr.update(value=params.get(key, current[key]))
 
-    # Остальные параметры: подставляем из last_run, если есть
-    updates = [
-        gr.update(
-            open=False
-        ),  # data_accordion — ВСЕГДА сворачиваем для существующей модели
-        sample_rate,
-        gr.update(value=params.get("segment_len", segment_len_current)),
-        gr.update(value=params.get("f0_method", f0_method_current)),
-        gr.update(value=params.get("include_mutes", include_mutes_current)),
-        gr.update(value=params.get("normalize", normalize_current)),
-        gr.update(value=params.get("total_epoch", total_epoch_current)),
-        gr.update(value=params.get("save_every_epoch", save_every_epoch_current)),
-        gr.update(value=params.get("batch_size", batch_size_current)),
-        pretrain_update,
-        gr.update(value=params.get("pretrain_g", pretrain_g_current)),
-        gr.update(value=params.get("pretrain_d", pretrain_d_current)),
-        gr.update(value=params.get("save_to_zip", save_to_zip_current)),
-        gr.update(value=params.get("save_half", save_half_current)),
-        gr.update(value=params.get("d_lr_multiplier", d_lr_multiplier_current)),
-        gr.update(value=params.get("d_grad_max_norm", d_grad_max_norm_current)),
-        gr.update(value=params.get("d_label_smoothing", d_label_smoothing_current)),
-        gr.update(value=params.get("g_lr_multiplier", g_lr_multiplier_current)),
-        gr.update(value=params.get("g_grad_max_norm", g_grad_max_norm_current)),
-        gr.update(value=params.get("deterministic", deterministic_current)),
-    ]
-    return tuple(updates)
+    rate = params.get("sample_rate")
+    if rate in SAMPLE_RATES:
+        updates["sample_rate"] = gr.update(value=rate)
+        # Программная установка частоты не вызывает sample_rate.change,
+        # поэтому choices претрейнов обновляем здесь же, одним gr.update.
+        choices = pretrain_choices(rate)
+        value = params.get("pretrain", current["pretrain"])
+        if value not in choices:
+            value = default_pretrain(rate)
+        updates["pretrain"] = gr.update(choices=choices, value=value)
+    else:
+        updates["sample_rate"] = gr.update()
+
+    return gr.update(open=False), *[updates[key] for key in TRAIN_PARAM_ORDER]
 
 
-def _save_training_params(
-    model_name,
-    sample_rate,
-    segment_len,
-    f0_method,
-    include_mutes,
-    normalize,
-    total_epoch,
-    save_every_epoch,
-    batch_size,
-    pretrain,
-    pretrain_g,
-    pretrain_d,
-    save_to_zip,
-    save_half,
-    d_lr_multiplier,
-    d_grad_max_norm,
-    d_label_smoothing,
-    g_lr_multiplier,
-    g_grad_max_norm,
-    deterministic,
-):
+def _save_training_params(model_name, *values):
     """Сохраняет параметры запуска обучения в data/meta.json."""
     name = (model_name or "").strip()
     if not name:
@@ -504,32 +463,18 @@ def _save_training_params(
     if not os.path.isdir(exp_dir):
         return
 
-    last_run = {
-        "f0_method": str(f0_method),
-        "include_mutes": int(include_mutes),
-        "normalize": bool(normalize),
-        "total_epoch": int(total_epoch),
-        "save_every_epoch": int(save_every_epoch),
-        "batch_size": int(batch_size),
-        "save_to_zip": bool(save_to_zip),
-        "save_half": bool(save_half),
-        "d_lr_multiplier": float(d_lr_multiplier),
-        "d_grad_max_norm": float(d_grad_max_norm),
-        "d_label_smoothing": float(d_label_smoothing),
-        "g_lr_multiplier": float(g_lr_multiplier),
-        "g_grad_max_norm": float(g_grad_max_norm),
-        "deterministic": bool(deterministic),
-    }
+    params = dict(zip(TRAIN_PARAM_ORDER, values, strict=True))
+    last_run = {key: cast(params[key]) for key, cast in LAST_RUN_CASTS.items()}
 
     # Претрейны: сохраняем только если это локальные файлы (не URL)
-    pretrain_g_str = (pretrain_g or "").strip()
-    pretrain_d_str = (pretrain_d or "").strip()
+    pretrain_g_str = (params["pretrain_g"] or "").strip()
+    pretrain_d_str = (params["pretrain_d"] or "").strip()
     if pretrain_g_str and not pretrain_g_str.startswith(("http://", "https://")):
         last_run["pretrain_g"] = pretrain_g_str
     if pretrain_d_str and not pretrain_d_str.startswith(("http://", "https://")):
         last_run["pretrain_d"] = pretrain_d_str
-    if pretrain:
-        last_run["pretrain"] = pretrain
+    if params["pretrain"]:
+        last_run["pretrain"] = params["pretrain"]
 
     update_meta(exp_dir, last_run=last_run)
 
@@ -644,58 +589,34 @@ def _prefixed(note: str, generator):
     return (yield from generator)
 
 
-def _train_model(
-    model_name,
-    sample_rate,
-    total_epoch,
-    save_every_epoch,
-    batch_size,
-    pretrain,
-    pretrain_g,
-    pretrain_d,
-    save_to_zip,
-    save_half,
-    d_lr_multiplier,
-    d_grad_max_norm,
-    d_label_smoothing,
-    g_lr_multiplier,
-    g_grad_max_norm,
-    seed,
-    deterministic,
-    probe,
-    probe_size,
-    segment_len,
-    f0_method,
-    include_mutes,
-    normalize,
-):
+def _train_model(model_name, *values):
     model_name = _require_name(model_name)
     logs_dir = _require_logs_dir()
     exp_dir = _exp_dir(model_name)
 
+    # Разбираем значения по единому порядку параметров.
+    n = len(TRAIN_PARAM_ORDER)
+    params = dict(zip(TRAIN_PARAM_ORDER, values[:n], strict=True))
+    seed, probe, probe_size = values[n:]
+    sample_rate = params["sample_rate"]
+    total_epoch = params["total_epoch"]
+    save_every_epoch = params["save_every_epoch"]
+    batch_size = params["batch_size"]
+    pretrain = params["pretrain"]
+    pretrain_g = params["pretrain_g"]
+    pretrain_d = params["pretrain_d"]
+    save_to_zip = params["save_to_zip"]
+    save_half = params["save_half"]
+    d_lr_multiplier = params["d_lr_multiplier"]
+    d_grad_max_norm = params["d_grad_max_norm"]
+    d_label_smoothing = params["d_label_smoothing"]
+    g_lr_multiplier = params["g_lr_multiplier"]
+    g_grad_max_norm = params["g_grad_max_norm"]
+    deterministic = params["deterministic"]
+
     # Сохраняем параметры запуска для автоподстановки при продолжении
-    _save_training_params(
-        model_name,
-        sample_rate,
-        segment_len,
-        f0_method,
-        include_mutes,
-        normalize,
-        total_epoch,
-        save_every_epoch,
-        batch_size,
-        pretrain,
-        pretrain_g,
-        pretrain_d,
-        save_to_zip,
-        save_half,
-        d_lr_multiplier,
-        d_grad_max_norm,
-        d_label_smoothing,
-        g_lr_multiplier,
-        g_grad_max_norm,
-        deterministic,
-    )
+    _save_training_params(model_name, *values[:n])
+
     if not os.path.isfile(os.path.join(exp_dir, "data", "filelist.txt")):
         raise gr.Error(
             "Нет filelist.txt — сначала выполните нарезку и извлечение признаков."
@@ -936,53 +857,36 @@ def training_tab():
 
         step_buttons = [slice_btn, extract_btn, index_btn]
 
+    # Собираем параметры из их мест создания.
+    # Порядок берём из TRAIN_PARAM_ORDER — это и есть единый источник.
+    params = {
+        "sample_rate": sample_rate,
+        "segment_len": segment_len,
+        "f0_method": f0_method,
+        "include_mutes": include_mutes,
+        "normalize": normalize,
+        "total_epoch": total_epoch,
+        "save_every_epoch": save_every_epoch,
+        "batch_size": batch_size,
+        "pretrain": pretrain,
+        "pretrain_g": pretrain_g,
+        "pretrain_d": pretrain_d,
+        "save_to_zip": save_to_zip,
+        "save_half": save_half,
+        "d_lr_multiplier": d_lr_multiplier,
+        "d_grad_max_norm": d_grad_max_norm,
+        "d_label_smoothing": d_label_smoothing,
+        "g_lr_multiplier": g_lr_multiplier,
+        "g_grad_max_norm": g_grad_max_norm,
+        "deterministic": deterministic,
+    }
+    param_components = [params[k] for k in TRAIN_PARAM_ORDER]
+
     # 1. Подстановка параметров и сворачивание аккордеона
     model_name.change(
         _restore_training_params,
-        inputs=[
-            model_name,
-            sample_rate,
-            segment_len,
-            f0_method,
-            include_mutes,
-            normalize,
-            total_epoch,
-            save_every_epoch,
-            batch_size,
-            pretrain,
-            pretrain_g,
-            pretrain_d,
-            save_to_zip,
-            save_half,
-            d_lr_multiplier,
-            d_grad_max_norm,
-            d_label_smoothing,
-            g_lr_multiplier,
-            g_grad_max_norm,
-            deterministic,
-        ],
-        outputs=[
-            data_accordion,
-            sample_rate,
-            segment_len,
-            f0_method,
-            include_mutes,
-            normalize,
-            total_epoch,
-            save_every_epoch,
-            batch_size,
-            pretrain,
-            pretrain_g,
-            pretrain_d,
-            save_to_zip,
-            save_half,
-            d_lr_multiplier,
-            d_grad_max_norm,
-            d_label_smoothing,
-            g_lr_multiplier,
-            g_grad_max_norm,
-            deterministic,
-        ],
+        inputs=[model_name, *param_components],
+        outputs=[data_accordion, *param_components],
         api_name=False,
     )
 
@@ -1035,31 +939,7 @@ def training_tab():
         api_name=False,
     ).then(
         _train_model,
-        inputs=[
-            model_name,
-            sample_rate,
-            total_epoch,
-            save_every_epoch,
-            batch_size,
-            pretrain,
-            pretrain_g,
-            pretrain_d,
-            save_to_zip,
-            save_half,
-            d_lr_multiplier,
-            d_grad_max_norm,
-            d_label_smoothing,
-            g_lr_multiplier,
-            g_grad_max_norm,
-            seed,
-            deterministic,
-            probe,
-            probe_size,
-            segment_len,
-            f0_method,
-            include_mutes,
-            normalize,
-        ],
+        inputs=[model_name, *param_components, seed, probe, probe_size],
         outputs=log,
         queue=True,
     ).then(_seed_state, inputs=model_name, outputs=seed, api_name=False).then(

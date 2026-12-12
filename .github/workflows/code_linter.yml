@@ -84,7 +84,7 @@ jobs:
             echo "| flake8 | $RES_FLAKE8 | $(count_lines flake8.log) |"
             echo "| pylint | $RES_PYLINT | $(count_lines pylint.log) |"
             echo "| vulture | $RES_VULTURE | $(count_lines vulture.log) |"
-            echo "| ruff (select = ALL) | $RES_RUFF | $(count_lines ruff.log) |"
+            echo "| ruff (правила из ruff.toml) | $RES_RUFF | $(count_lines ruff.log) |"
             echo
             echo "<details><summary>Ruff: статистика по правилам</summary>"
             echo

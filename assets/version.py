@@ -1,7 +1,9 @@
 import os
 import re
 
-VERSION_FILE = os.path.join(os.path.dirname(os.path.dirname(__file__)), "VERSION")
+from assets.paths import PROJECT_ROOT
+
+VERSION_FILE = os.path.join(PROJECT_ROOT, "VERSION")
 
 
 def get_version() -> str:

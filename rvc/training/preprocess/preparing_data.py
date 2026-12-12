@@ -22,19 +22,12 @@ PROJECT_ROOT = os.path.dirname(
     os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 )
 sys.path.append(PROJECT_ROOT)
-import re
 
+from assets.natural_sort import natural_key
+from assets.paths import EMBEDDER_PATH, MUTE_DIR
 from rvc._library.audio import load_audio
 from rvc._library.embedders.fairseq import load_model
 from rvc._library.predictors.f0 import RMVPEF0
-
-
-def natural_sort_key(s):
-    """Ключ для натуральной сортировки: числа сравниваются как числа."""
-    return [
-        int(text) if text.isdigit() else text.lower() for text in re.split(r"(\d+)", s)
-    ]
-
 
 exp_dir = str(
     sys.argv[1]
@@ -67,10 +60,7 @@ class DataPreprocessor:
 
     def _load_hubert_model(self):
         """Загрузка модели HuBERT"""
-        hubert_model_path = os.path.join(
-            PROJECT_ROOT, "assets", "models", "embedders", "contentvec_base.pt"
-        )
-        return load_model(hubert_model_path).to(self.device).eval()
+        return load_model(EMBEDDER_PATH).to(self.device).eval()
 
     def _read_16k(self, path):
         """Моно 16 кГц для F0/HuBERT: из кэша нарезки — напрямую, иначе — ресемпл."""
@@ -249,7 +239,7 @@ class DataPreprocessor:
 
 
 def generate_filelist(model_path: str, sample_rate: int, include_mutes: int = 2):
-    mute_base_path = os.path.join(PROJECT_ROOT, "rvc", "training", "mute")
+    mute_base_path = MUTE_DIR
 
     gt_wavs_dir = os.path.join(model_path, "data", "sliced_audios")
     feature_dir = os.path.join(model_path, "data", "features")
@@ -264,7 +254,7 @@ def generate_filelist(model_path: str, sample_rate: int, include_mutes: int = 2)
         for d in os.listdir(gt_wavs_dir)
         if os.path.isdir(os.path.join(gt_wavs_dir, d))
     ]
-    speaker_dirs.sort(key=natural_sort_key)  # Для детерминированного порядка
+    speaker_dirs.sort(key=natural_key)  # Для детерминированного порядка
 
     if not speaker_dirs:
         # Fallback на случай, если папок нет (старая структура)

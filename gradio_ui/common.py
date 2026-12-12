@@ -1,32 +1,16 @@
 """Общие константы и компоненты интерфейса MistRVC."""
 
 import os
-import re
+from collections import OrderedDict
 
 import gradio as gr
 
+from assets.natural_sort import natural_key
+from assets.paths import LOADED_AUDIO_DIR, RVC_MODELS_DIR
 from gradio_ui.settings import filename_template_accordion
-
-# Пути считаются от корня репозитория, а не от текущего каталога: обучение запускается
-# отдельными процессами с cwd = корень проекта (gradio_ui/jobs.py), поэтому интерфейс
-# должен смотреть в те же папки, откуда его ни запустили бы.
-PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-
-RVC_MODELS_DIR = os.path.join(PROJECT_ROOT, "models", "RVC_models")
-RVC_OUTPUT_DIR = os.path.join(PROJECT_ROOT, "output", "RVC_output")
-UVR_MODELS_DIR = os.path.join(PROJECT_ROOT, "models", "UVR_models")
-UVR_OUTPUT_DIR = os.path.join(PROJECT_ROOT, "output", "UVR_output")
-LOADED_AUDIO_DIR = os.path.join(PROJECT_ROOT, "models", "loaded_audio")
 
 OUTPUT_FORMATS = ["wav", "flac", "mp3", "ogg", "m4a"]
 F0_METHODS = ["hpa-rmvpe", "rmvpe", "fcpe", "crepe", "crepe-tiny"]
-
-
-def natural_key(text: str):
-    return [
-        int(part) if part.isdigit() else part.lower()
-        for part in re.split(r"(\d+)", text)
-    ]
 
 
 def list_rvc_models() -> list:
@@ -41,6 +25,20 @@ def list_rvc_models() -> list:
         ),
         key=natural_key,
     )
+
+
+def read_speakers(model_name: str) -> list[str]:
+    """Имена спикеров из speakers.txt; индекс спикера = номер строки."""
+    if not model_name:
+        return []
+    path = os.path.join(RVC_MODELS_DIR, model_name, "speakers.txt")
+    if not os.path.isfile(path):
+        return []
+    try:
+        with open(path, encoding="utf-8") as f:
+            return [line.split("=", 1)[1].strip() for line in f if "=" in line]
+    except (OSError, UnicodeDecodeError):
+        return []
 
 
 # Списки моделей во вкладках: обновляются разом после загрузки модели,
@@ -81,6 +79,45 @@ def pitch_slider():
     )
 
 
+def resolve_path(item) -> str | None:
+    """Путь из gr.File, строки или None. Пустая строка -> None."""
+    if item is None:
+        return None
+    if isinstance(item, str):
+        return item.strip() or None
+    return getattr(item, "name", None)
+
+
+def wire_file_or_path(upload_col, path_col, path_box, file_box, upload_btn, enter_btn):
+    """Подключает переключение между загрузкой файла и вводом пути.
+
+    Возвращает обработчик enter_btn — его можно продолжить через `.then(...)`.
+    """
+    upload_btn.click(
+        swap_visibility,
+        outputs=[upload_col, path_col, path_box, file_box],
+        api_name=False,
+    )
+    enter = enter_btn.click(
+        swap_visibility,
+        outputs=[path_col, upload_col, path_box, file_box],
+        api_name=False,
+    )
+    upload_btn.click(swap_buttons, outputs=[upload_btn, enter_btn], api_name=False)
+    enter_btn.click(swap_buttons, outputs=[enter_btn, upload_btn], api_name=False)
+    return enter
+
+
+def wire_checkbox_visibility(checkbox, target):
+    """Подключает переключение видимости target по чекбоксу."""
+    checkbox.change(
+        lambda v: gr.update(visible=v),
+        inputs=checkbox,
+        outputs=target,
+        api_name=False,
+    )
+
+
 def process_file_upload(file):
     return file, gr.update(value=file)
 
@@ -100,8 +137,6 @@ def swap_buttons():
 
 def list_loaded_audio() -> "dict[str, str]":
     """{отображаемое имя: абсолютный путь} для всех аудио в папке тестов."""
-    from collections import OrderedDict
-
     found = OrderedDict()
     if not os.path.isdir(LOADED_AUDIO_DIR):
         return found

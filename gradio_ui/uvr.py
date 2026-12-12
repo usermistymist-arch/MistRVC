@@ -23,6 +23,8 @@ from UVR_resources import (
     DEMUCS_v4_MODELS,
 )
 
+from gradio_ui.common import wire_checkbox_visibility
+
 DEVICE = "cuda" if torch.cuda.is_available() else "cpu"
 USE_AUTOCAST = DEVICE == "cuda"
 
@@ -387,24 +389,9 @@ def uvr_tab(models_dir: str, output_dir: str):
 
     groups = [roformer_group, mdxc_group, mdx_group, vr_group, demucs_group]
     arch.change(_switch_arch, inputs=arch, outputs=[model, *groups], api_name=False)
-    rof_override.change(
-        lambda v: gr.update(visible=v),
-        inputs=rof_override,
-        outputs=rof_seg,
-        api_name=False,
-    )
-    mdxc_override.change(
-        lambda v: gr.update(visible=v),
-        inputs=mdxc_override,
-        outputs=mdxc_seg,
-        api_name=False,
-    )
-    vr_post.change(
-        lambda v: gr.update(visible=v),
-        inputs=vr_post,
-        outputs=vr_post_thr,
-        api_name=False,
-    )
+    wire_checkbox_visibility(rof_override, rof_seg)
+    wire_checkbox_visibility(mdxc_override, mdxc_seg)
+    wire_checkbox_visibility(vr_post, vr_post_thr)
 
     separate_btn.click(
         _separate,

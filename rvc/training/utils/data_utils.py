@@ -33,19 +33,15 @@ class TextAudioLoaderMultiNSFsid(torch.utils.data.Dataset):
         self.filter_length = hparams.filter_length
         self.hop_length = hparams.hop_length
         self.win_length = hparams.win_length
-        self.sample_rate = hparams.sample_rate
-        self.min_text_len = getattr(hparams, "min_text_len", 1)
-        self.max_text_len = getattr(hparams, "max_text_len", 5000)
         self._filter()
 
     def _filter(self):
-        """Filters audio paths and text pairs based on text length."""
+        """Считает длины сегментов для bucket-sampler по размеру WAV-файла."""
         audiopaths_and_text_new = []
         lengths = []
         for audiopath, text, pitch, pitchf, dv in self.audiopaths_and_text:
-            if self.min_text_len <= len(text) and len(text) <= self.max_text_len:
-                audiopaths_and_text_new.append([audiopath, text, pitch, pitchf, dv])
-                lengths.append(os.path.getsize(audiopath) // (3 * self.hop_length))
+            audiopaths_and_text_new.append([audiopath, text, pitch, pitchf, dv])
+            lengths.append(os.path.getsize(audiopath) // (3 * self.hop_length))
         self.audiopaths_and_text = audiopaths_and_text_new
         self.lengths = lengths
 
@@ -156,15 +152,7 @@ class TextAudioLoaderMultiNSFsid(torch.utils.data.Dataset):
 
 
 class TextAudioCollateMultiNSFsid:
-    """Collates text and audio data for training.
-
-    Args:
-        return_ids (bool, optional): Whether to return sample IDs. Defaults to False.
-
-    """
-
-    def __init__(self, return_ids=False):
-        self.return_ids = return_ids
+    """Собирает батч: сортировка по длине спектра и паддинг до максимума."""
 
     def __call__(self, batch):
         """Collates a batch of data samples.

@@ -14,19 +14,10 @@ sys.path.append(
         os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
     )
 )
-import re
-
+from assets.natural_sort import natural_key
 from rvc._library.audio import audio_duration, load_audio
 from rvc.training.preprocess.slicer import Slicer
 from rvc.training.utils.probe import save_dataset_info
-
-
-def natural_sort_key(s):
-    """Ключ для натуральной сортировки: числа сравниваются как числа."""
-    return [
-        int(text) if text.isdigit() else text.lower() for text in re.split(r"(\d+)", s)
-    ]
-
 
 # Парсинг аргументов командной строки
 exp_dir = sys.argv[1]  # Директория для сохранения результатов
@@ -76,7 +67,7 @@ def dataset_audio_files(input_root):
             for d in os.listdir(input_root)
             if os.path.isdir(os.path.join(input_root, d))
         ),
-        key=natural_sort_key,
+        key=natural_key,
     )
     speakers = [
         d
@@ -208,7 +199,7 @@ class PreProcess:
                     f"Датасет разделён на папки, количество спикеров в датасете: {len(subdirs)}"
                 )
                 # Сортируем подпапки для детерминированного порядка
-                subdirs.sort(key=natural_sort_key)
+                subdirs.sort(key=natural_key)
                 for speaker_id, subdir in enumerate(subdirs):
                     dir_path = os.path.join(input_root, subdir)
                     names = sorted(

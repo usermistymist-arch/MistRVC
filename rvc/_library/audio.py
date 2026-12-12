@@ -6,10 +6,9 @@ from functools import lru_cache
 
 import numpy as np
 
+from assets.paths import PROJECT_ROOT
+
 FFMPEG = "ffmpeg"
-PROJECT_ROOT = os.path.dirname(
-    os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-)
 
 SOXR_RESAMPLER = "resampler=soxr:precision=28"
 SWR_RESAMPLER = "filter_size=128"

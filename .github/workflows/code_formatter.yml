@@ -36,7 +36,7 @@ jobs:
         run: |
           ruff check . --statistics > ruff_full.log 2>&1 || true
           {
-            echo "## Ruff: statistics for rules from \`ruff.toml\` (\`select = ALL\`)"
+            echo "## Ruff: statistics for rules from \`ruff.toml\` (select = [E, W, F, I, UP, B, SIM])"
             echo
             echo '```'
             head -40 ruff_full.log

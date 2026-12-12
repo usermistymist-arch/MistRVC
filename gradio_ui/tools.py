@@ -5,25 +5,18 @@ import os
 import gradio as gr
 
 from assets.notebook_check import colab_check
-from gradio_ui.common import PROJECT_ROOT, swap_buttons, swap_visibility
+from assets.paths import PRETRAINS_DIR, TB_CONVERTED_DIR
+from gradio_ui.common import resolve_path, wire_file_or_path
 
 DEFAULT_SPLIT_DIR = (
-    "/content/drive/MyDrive/checkpoint_output"
-    if colab_check()
-    else os.path.join(PROJECT_ROOT, "assets", "models", "pretrains")
+    "/content/drive/MyDrive/checkpoint_output" if colab_check() else PRETRAINS_DIR
 )
-
-
-def _uploaded_path(item):
-    if item is None:
-        return None
-    return getattr(item, "name", None) or (item if isinstance(item, str) else None)
 
 
 def _split_checkpoint(checkpoint_file, output_dir) -> str:
     from rvc.utils.split_checkpoint import split_checkpoint
 
-    path = _uploaded_path(checkpoint_file)
+    path = resolve_path(checkpoint_file)
     if not path:
         raise gr.Error("Укажите путь или прикрепите checkpoint.pth.")
     try:
@@ -101,7 +94,7 @@ def _convert_tb_to_txt(
     if importlib.util.find_spec("tensorboard") is None:
         raise gr.Error("Библиотека tensorboard не установлена.")
 
-    temp_dir = os.path.join(PROJECT_ROOT, "output", "tb_converted")
+    temp_dir = TB_CONVERTED_DIR
     os.makedirs(temp_dir, exist_ok=True)
 
     output_paths = []
@@ -109,7 +102,7 @@ def _convert_tb_to_txt(
     runs = []
 
     for tb_file in sources:
-        path = _uploaded_path(tb_file)
+        path = resolve_path(tb_file)
         if not path or not os.path.isfile(path):
             skipped_files.append(f"{os.path.basename(str(tb_file))} (файл не найден)")
             continue
@@ -221,40 +214,18 @@ def tools_tab():
         split_message = gr.Textbox(label="Результат", lines=4, interactive=False)
 
         # Переключение видимости между загрузкой и вводом пути
-        show_upload_button.click(
-            lambda: (gr.update(visible=True), gr.update(visible=False)),
-            outputs=[upload_file, enter_local_file],
-            api_name=False,
+        wire_file_or_path(
+            upload_file,
+            enter_local_file,
+            checkpoint_path,
+            checkpoint_file,
+            show_upload_button,
+            show_enter_button,
         )
-        show_enter_button.click(
-            lambda: (gr.update(visible=False), gr.update(visible=True)),
-            outputs=[upload_file, enter_local_file],
-            api_name=False,
-        )
-        show_upload_button.click(
-            lambda: (gr.update(visible=False), gr.update(visible=True)),
-            outputs=[show_upload_button, show_enter_button],
-            api_name=False,
-        )
-        show_enter_button.click(
-            lambda: (gr.update(visible=True), gr.update(visible=False)),
-            outputs=[show_upload_button, show_enter_button],
-            api_name=False,
-        )
-
-        # Функция для получения пути из любого источника
-        def _resolve_checkpoint_path(file_obj, path_str):
-            if file_obj is not None:
-                return getattr(file_obj, "name", None) or (
-                    file_obj if isinstance(file_obj, str) else None
-                )
-            if path_str and path_str.strip():
-                return path_str.strip()
-            return None
 
         split_btn.click(
             lambda file_obj, path_str, out_dir: _split_checkpoint(
-                _resolve_checkpoint_path(file_obj, path_str), out_dir
+                resolve_path(file_obj) or resolve_path(path_str), out_dir
             ),
             inputs=[checkpoint_file, checkpoint_path, split_dir],
             outputs=split_message,
@@ -302,25 +273,13 @@ def tools_tab():
         )
         convert_tb_btn = gr.Button("Конвертировать", variant="primary")
 
-        tb_show_upload_btn.click(
-            swap_visibility,
-            outputs=[tb_upload, tb_enter, tb_path, tb_files],
-            api_name=False,
-        )
-        tb_show_enter_btn.click(
-            swap_visibility,
-            outputs=[tb_enter, tb_upload, tb_path, tb_files],
-            api_name=False,
-        )
-        tb_show_upload_btn.click(
-            swap_buttons,
-            outputs=[tb_show_upload_btn, tb_show_enter_btn],
-            api_name=False,
-        )
-        tb_show_enter_btn.click(
-            swap_buttons,
-            outputs=[tb_show_enter_btn, tb_show_upload_btn],
-            api_name=False,
+        wire_file_or_path(
+            tb_upload,
+            tb_enter,
+            tb_path,
+            tb_files,
+            tb_show_upload_btn,
+            tb_show_enter_btn,
         )
 
         convert_tb_btn.click(

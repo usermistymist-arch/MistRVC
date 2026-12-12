@@ -1,5 +1,3 @@
-import os
-
 import numpy as np
 import torch
 import torchcrepe
@@ -7,6 +5,7 @@ from scipy.signal import resample_poly
 from torchfcpe import spawn_bundled_infer_model
 from torchfcpe import tools as fcpe_tools
 
+from assets.paths import HPA_RMVPE_PATH, RMVPE_PATH
 from rvc._library.predictors.rmvpe import RMVPE
 
 
@@ -18,36 +17,12 @@ def _silence_fcpe_print(*args, **kwargs):
 fcpe_tools.print = _silence_fcpe_print
 
 
-def median_interp_pitch(f0):
-    f0 = np.where(f0 == 0, np.nan, f0)
-    return float(
-        np.median(
-            np.interp(np.arange(len(f0)), np.where(~np.isnan(f0))[0], f0[~np.isnan(f0)])
-        )
-    )
-
-
-def calc_pitch_shift(f0, target_f0=155.0, limit_f0=12):
-    return max(
-        -limit_f0,
-        min(limit_f0, int(np.round(12 * np.log2(target_f0 / median_interp_pitch(f0))))),
-    )
-
-
 class RMVPEF0:
     def __init__(self, device, sample_rate=16000):
         self.device = device
         self.sample_rate = sample_rate
-        self.model_og = RMVPE(
-            os.path.join("assets", "models", "predictors", "rmvpe.pt"),
-            self.device,
-            hpa=False,
-        )
-        self.model_hpa = RMVPE(
-            os.path.join("assets", "models", "predictors", "hpa-rmvpe.pt"),
-            self.device,
-            hpa=True,
-        )
+        self.model_og = RMVPE(RMVPE_PATH, self.device, hpa=False)
+        self.model_hpa = RMVPE(HPA_RMVPE_PATH, self.device, hpa=True)
 
     def get_f0(self, audio, f0_min=61, f0_max=2218, type_rmvpe="rmvpe", extended=False):
         # f0_min/f0_max здесь не используются: диапазон применяется к результату
@@ -126,9 +101,6 @@ class CREPEF0:
         self.hop_size = hop_size
 
     def get_f0(self, audio, f0_min=61, f0_max=2218, p_len=None, model="full"):
-        if p_len is None:
-            p_len = audio.shape[0] // self.hop_size
-
         if not torch.is_tensor(audio):
             audio = torch.from_numpy(audio)
 

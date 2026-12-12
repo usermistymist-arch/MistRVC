@@ -7,16 +7,14 @@ import urllib.request
 
 import gradio as gr
 
+from assets.paths import EMBEDDER_PATH, EMBEDDERS_DIR
 from gradio_ui.common import (
-    PROJECT_ROOT,
     model_dropdowns,
     refresh_models,
-    swap_buttons,
-    swap_visibility,
+    resolve_path,
+    wire_file_or_path,
 )
 
-EMBEDDERS_DIR = os.path.join(PROJECT_ROOT, "assets", "models", "embedders")
-EMBEDDER_PATH = os.path.join(EMBEDDERS_DIR, "contentvec_base.pt")
 EMBEDDER_BASE_URL = "https://huggingface.co/user-misty-mist/MistRVC_resources/resolve/main/embedders/pytorch/"
 EMBEDDER_MODELS = [
     "contentvec_base.pt",
@@ -40,15 +38,6 @@ def _upload_zip(zip_file, dir_name, progress=gr.Progress()):
     return upload_zip_file(zip_file, dir_name, progress=progress)
 
 
-def _resolve_file(item):
-    """Извлекает путь из объекта gr.File или из текстового поля."""
-    if item is None:
-        return None
-    if isinstance(item, str):
-        return item.strip() if item.strip() else None
-    return getattr(item, "name", None)
-
-
 def _upload_files_with_paths(
     pth_file,
     pth_path,
@@ -65,7 +54,7 @@ def _upload_files_with_paths(
 
     # Создаём обёртки для совместимости с upload_separate_files (ожидает .name)
     def wrap_path(file_obj, path_str):
-        resolved = _resolve_file(path_str)
+        resolved = resolve_path(path_str)
         if resolved:
             if not os.path.isfile(resolved):
                 raise gr.Error(f"Файл не найден: {resolved}")
@@ -240,63 +229,32 @@ def models_tab(offline: bool):
         outputs=model_dropdowns(),
         api_name=False,
     )
+
     # Переключение видимости для .pth
-    pth_show_upload.click(
-        swap_visibility,
-        outputs=[pth_upload, pth_enter, pth_path, pth_file],
-        api_name=False,
-    )
-    pth_show_enter.click(
-        swap_visibility,
-        outputs=[pth_enter, pth_upload, pth_path, pth_file],
-        api_name=False,
-    )
-    pth_show_upload.click(
-        swap_buttons, outputs=[pth_show_upload, pth_show_enter], api_name=False
-    )
-    pth_show_enter.click(
-        swap_buttons, outputs=[pth_show_enter, pth_show_upload], api_name=False
+    wire_file_or_path(
+        pth_upload, pth_enter, pth_path, pth_file, pth_show_upload, pth_show_enter
     )
 
     # Переключение видимости для .index
-    index_show_upload.click(
-        swap_visibility,
-        outputs=[index_upload, index_enter, index_path, index_file],
-        api_name=False,
-    )
-    index_show_enter.click(
-        swap_visibility,
-        outputs=[index_enter, index_upload, index_path, index_file],
-        api_name=False,
-    )
-    index_show_upload.click(
-        swap_buttons, outputs=[index_show_upload, index_show_enter], api_name=False
-    )
-    index_show_enter.click(
-        swap_buttons, outputs=[index_show_enter, index_show_upload], api_name=False
+    wire_file_or_path(
+        index_upload,
+        index_enter,
+        index_path,
+        index_file,
+        index_show_upload,
+        index_show_enter,
     )
 
     # Переключение видимости для speakers.txt
-    speakers_show_upload.click(
-        swap_visibility,
-        outputs=[speakers_upload, speakers_enter, speakers_path, speakers_file],
-        api_name=False,
+    wire_file_or_path(
+        speakers_upload,
+        speakers_enter,
+        speakers_path,
+        speakers_file,
+        speakers_show_upload,
+        speakers_show_enter,
     )
-    speakers_show_enter.click(
-        swap_visibility,
-        outputs=[speakers_enter, speakers_upload, speakers_path, speakers_file],
-        api_name=False,
-    )
-    speakers_show_upload.click(
-        swap_buttons,
-        outputs=[speakers_show_upload, speakers_show_enter],
-        api_name=False,
-    )
-    speakers_show_enter.click(
-        swap_buttons,
-        outputs=[speakers_show_enter, speakers_show_upload],
-        api_name=False,
-    )
+
     files_btn.click(
         _upload_files_with_paths,
         inputs=[

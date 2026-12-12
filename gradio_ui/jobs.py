@@ -20,7 +20,8 @@ from collections import deque
 
 import gradio as gr
 
-PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+from assets.paths import PROJECT_ROOT
+
 TAIL_LINES = 200  # Сколько последних строк журнала показывать
 POLL_INTERVAL = 0.3  # Как часто наблюдатель отдаёт снимок журнала в интерфейс
 

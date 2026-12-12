@@ -11,8 +11,7 @@ Kaggle: код в /kaggle/working/, модели в SAVE_DIR там же.
 import os
 
 from assets.notebook_check import colab_check, kaggle_check
-
-PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+from assets.paths import PROJECT_ROOT
 
 COLAB_DRIVE_MOUNT = "/content/drive"
 COLAB_TRAINING_DIR = "/content/drive/MyDrive/MistRVC"

@@ -32,13 +32,9 @@ import gradio as gr
 
 from assets.model_installer import check_and_install_models
 from assets.notebook_check import colab_check, kaggle_check
+from assets.paths import UVR_MODELS_DIR, UVR_OUTPUT_DIR
 from assets.version import __version__, __version_info__
-from gradio_ui.common import (
-    UVR_MODELS_DIR,
-    UVR_OUTPUT_DIR,
-    model_dropdowns,
-    refresh_models,
-)
+from gradio_ui.common import model_dropdowns, refresh_models
 from gradio_ui.inference import conversion_tab
 from gradio_ui.jobs import watch_job
 from gradio_ui.tools import tools_tab
