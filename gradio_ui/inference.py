@@ -17,9 +17,24 @@ from gradio_ui.common import (
     process_file_upload,
     read_speakers,
     refresh_loaded_audio,
+    resolve_path,
     wire_file_or_path,
 )
 from gradio_ui.settings import DEFAULT_SETTINGS, update_filename_template
+
+AUDIO_EXTENSIONS = (
+    ".wav",
+    ".mp3",
+    ".flac",
+    ".ogg",
+    ".opus",
+    ".m4a",
+    ".aac",
+    ".wma",
+    ".aiff",
+    ".webm",
+    ".mp4",
+)
 
 
 def _get_speaker_update(model_name: str):
@@ -144,7 +159,7 @@ def _convert_batch(
 def _save_loaded_audio(file_path):
     """Копирует загруженное аудио в папку тестов и обновляет dropdown."""
     if not file_path or not os.path.isfile(file_path):
-        return gr.update(choices=list(list_loaded_audio().keys()))
+        return gr.update(choices=list(list_loaded_audio().keys()), value=None)
 
     os.makedirs(LOADED_AUDIO_DIR, exist_ok=True)
     filename = os.path.basename(file_path)
@@ -155,7 +170,29 @@ def _save_loaded_audio(file_path):
         shutil.copy2(file_path, dest)
     except Exception:
         pass  # Ошибка копирования не критична
-    return gr.update(choices=list(list_loaded_audio().keys()))
+    return gr.update(choices=list(list_loaded_audio().keys()), value=None)
+
+
+def _save_batch_loaded_audio(files):
+    """Копирует аудио из пакетной загрузки в папку тестов и обновляет dropdown."""
+    if files:
+        os.makedirs(LOADED_AUDIO_DIR, exist_ok=True)
+        import shutil
+
+        for item in files:
+            path = resolve_path(item)
+            if (
+                path
+                and os.path.isfile(path)
+                and path.lower().endswith(AUDIO_EXTENSIONS)
+            ):
+                try:
+                    shutil.copy2(
+                        path, os.path.join(LOADED_AUDIO_DIR, os.path.basename(path))
+                    )
+                except Exception:
+                    pass  # Ошибка копирования не критична
+    return gr.update(choices=list(list_loaded_audio().keys()), value=None)
 
 
 def _pick_loaded_audio(label):
@@ -287,6 +324,7 @@ def _single_conversion_tab():
         ],
         outputs=[converted_voice],
     )
+    return loaded_audio_dropdown
 
 
 def _batch_conversion_tab():
@@ -341,14 +379,24 @@ def _batch_conversion_tab():
         ],
         outputs=[batch_result],
     )
+    return batch_files
 
 
 def conversion_tab():
     from gradio_ui.models import models_tab
 
     with gr.Tab("Одиночная конвертация"):
-        _single_conversion_tab()
+        loaded_audio_dropdown = _single_conversion_tab()
     with gr.Tab("Пакетная конвертация"):
-        _batch_conversion_tab()
+        batch_files = _batch_conversion_tab()
     with gr.Tab("Модели"):
         models_tab("--offline" in sys.argv)
+
+    # Аудио, загруженные в пакетной вкладке, попадают в общий список
+    # «Ранее загруженные» одиночной конвертации.
+    batch_files.change(
+        _save_batch_loaded_audio,
+        inputs=batch_files,
+        outputs=loaded_audio_dropdown,
+        api_name=False,
+    )

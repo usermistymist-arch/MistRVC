@@ -692,7 +692,12 @@ def _train_model(model_name, *values):
     )
     if resolved_g and resolved_d:
         cmd += ["--pretrain_g", resolved_g, "--pretrain_d", resolved_d]
-    yield from run_job(f"Обучение «{model_name}»", cmd, prefix="\n".join(notes))
+    yield from run_job(
+        f"Обучение «{model_name}»",
+        cmd,
+        prefix="\n".join(notes),
+        stop_file=os.path.join(exp_dir, "stop.request"),
+    )
 
 
 def training_tab():
@@ -767,8 +772,20 @@ def training_tab():
                 scale=2,
             )
         with gr.Row(equal_height=True):
-            save_to_zip = gr.Checkbox(False, label="Собрать ZIP в конце")
-            save_half = gr.Checkbox(True, label="Половинная точность моделей")
+            save_to_zip = gr.Checkbox(
+                False,
+                label="Собрать ZIP в конце",
+                info="В конце обучения или при мягкой остановке собрать "
+                "архив «имя_модели.zip»: веса последней сохранённой эпохи, индекс "
+                "и speakers.txt. Готовый пакет для загрузки во вкладке «Модели».",
+            )
+            save_half = gr.Checkbox(
+                True,
+                label="Половинная точность моделей",
+                info="Сохранять веса в float16: размер файла модели уменьшается вдвое "
+                "(≈109,7 МБ → ≈54,9 МБ). Само обучение всегда идёт в float32 - "
+                "влияет только на размер сохраняемых весов.",
+            )
         with gr.Accordion("Стабилизация обучения", open=False):
             gr.Markdown(
                 "Настройки для опытных пользователей - изменяйте, только если знаете что делаете."

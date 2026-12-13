@@ -226,6 +226,9 @@ def get_hparams():
     hparams.deterministic = args.deterministic
     if args.deterministic:
         os.environ["CUBLAS_WORKSPACE_CONFIG"] = ":4096:8"
+    # Мягкая остановка: путь к файлу-флагу от кнопки «Завершить процесс»
+    # (флаг ставит gradio_ui/jobs.py, переменную окружения задаёт _spawn).
+    hparams.stop_file = os.environ.get("MISTRVC_STOP_FILE") or None
     train_files, eval_files, probe_note = setup_probe(
         experiment_dir,
         mode=args.probe,
@@ -620,6 +623,14 @@ def run(hps, rank, n_gpus, device, device_id):
             )
             scheduler_g.step()
             scheduler_d.step()
+            # Мягкая остановка: флаг ставит кнопка «Завершить процесс».
+            # Текущая эпоха уже доучена и сохранена в train_and_evaluate.
+            if (
+                hps.stop_file
+                and os.path.exists(hps.stop_file)
+                and epoch < hps.total_epoch
+            ):
+                break
     finally:
         # Уничтожение группы процессов для корректного закрытия программы
         if dist.is_initialized():
@@ -1004,7 +1015,10 @@ def train_and_evaluate(
     # Сохранение моделей
     if rank == 0:
         is_final_epoch = epoch >= hps.total_epoch
-        should_save_checkpoint = (epoch % hps.save_every_epoch == 0) or is_final_epoch
+        stop_requested = bool(hps.stop_file) and os.path.exists(hps.stop_file)
+        should_save_checkpoint = (
+            (epoch % hps.save_every_epoch == 0) or is_final_epoch or stop_requested
+        )
 
         if should_save_checkpoint:
             # Сохранение чекпоинта
@@ -1035,8 +1049,8 @@ def train_and_evaluate(
                 flush=True,
             )
 
-            # Архивирование
-            if is_final_epoch:
+            # Архивирование и финальное сообщение
+            if is_final_epoch or stop_requested:
                 if hps.save_to_zip:
                     import zipfile
 
@@ -1061,7 +1075,14 @@ def train_and_evaluate(
                             zipf.write(speakers_path, "speakers.txt")
                     print(f"Файлы модели заархивированы в '{zip_filename}'", flush=True)
 
-                print("\nОбучение успешно завершено!", flush=True)
+                if is_final_epoch:
+                    print("\nОбучение успешно завершено!", flush=True)
+                else:
+                    print(
+                        "\n[!] Обучение остановлено пользователем: чекпоинт и модель "
+                        "последней эпохи сохранены.",
+                        flush=True,
+                    )
 
 
 if __name__ == "__main__":

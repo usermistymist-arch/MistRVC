@@ -12,13 +12,19 @@ BASE_URL = "https://huggingface.co/user-misty-mist/MistRVC_resources/resolve/mai
 NO_PRETRAIN = "Без претрейна"
 DEFAULT_PRETRAIN = "Default"
 
-# Набор -> {частота: (D-файл, G-файл)}; пути относительно pretrained/v2/<частота>/.
+# Набор -> {частота: (D-файл, G-файл)}; пути относительно pretrained/v2/<частота>/
+# или полные URL для файлов из других репозиториев.
 PRETRAINS = {
-    # Основные претрейны
     "Default": {
         "32k": ("Default/f0D32k.pth", "Default/f0G32k.pth"),
         "40k": ("Default/f0D40k.pth", "Default/f0G40k.pth"),
         "48k": ("Default/f0D48k.pth", "Default/f0G48k.pth"),
+    },
+    "VocalCore T4a": {
+        "48k": (
+            "https://huggingface.co/user-misty-mist/VocalCore/resolve/main/D_VocalCoreTry4a.pth?download=true",
+            "https://huggingface.co/user-misty-mist/VocalCore/resolve/main/G_VocalCoreTry4a.pth?download=true",
+        ),
     },
 }
 

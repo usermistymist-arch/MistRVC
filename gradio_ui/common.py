@@ -41,8 +41,8 @@ def read_speakers(model_name: str) -> list[str]:
         return []
 
 
-# Списки моделей во вкладках: обновляются разом после загрузки модели,
-# при открытии вкладки и по единственной кнопке «Обновить список».
+# Списки моделей во вкладках: обновляются разом после загрузки модели
+# и при открытии вкладки «Конвертация».
 _MODEL_DROPDOWNS = []
 
 
@@ -151,7 +151,7 @@ def list_loaded_audio() -> "dict[str, str]":
 
 def refresh_loaded_audio() -> dict:
     """Обновление списка аудио для одиночного дропдауна (возвращаем не список)."""
-    return gr.update(choices=list(list_loaded_audio().keys()))
+    return gr.update(choices=list(list_loaded_audio().keys()), value=None)
 
 
 def loaded_audio_select() -> gr.Dropdown:

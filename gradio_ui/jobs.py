@@ -31,6 +31,7 @@ _process_group_id = None
 _stop_requested = False
 _job_active = False
 _job = None  # Текущая или последняя завершённая задача (_Job)
+_stop_file = None  # Путь к файлу мягкой остановки (задаётся только для обучения)
 
 
 class _Job:
@@ -117,14 +118,37 @@ def request_stop() -> str:
     """Обработчик кнопки «Остановить». Вызывается с queue=False."""
     global _stop_requested
     with _lock:
+        already_requested = _stop_requested
         _stop_requested = True
         proc = _process
         process_group_id = _process_group_id
         active = _job_active
+        stop_file = _stop_file
+        job = _job
     if proc is None:
         if active:
             return "Остановка запрошена: задача завершится перед следующей командой."
         return "Нет запущенного процесса."
+
+    # Мягкая остановка обучения: первое нажатие только ставит флаг — процесс
+    # доучит текущую эпоху, сохранит чекпоинт и модель последней эпохи и выйдет сам.
+    if stop_file and not already_requested:
+        try:
+            with open(stop_file, "w", encoding="utf-8") as f:
+                f.write("stop\n")
+            message = (
+                "[!] Остановка запрошена: обучение завершит текущую эпоху, сохранит "
+                "чекпоинт и модель последней эпохи, затем остановится. "
+                "Нажмите «Завершить процесс» ещё раз, чтобы остановить принудительно "
+                "без сохранения."
+            )
+            # Тот же приём, что в _run_commands: завершённая строка поверх tqdm-бара.
+            print("\r" + message, flush=True)
+            if job is not None:
+                job.append(message)
+            return ""
+        except OSError:
+            pass  # не удалось поставить флаг — останавливаем принудительно
 
     _kill_process_tree(proc, signal.SIGTERM, process_group_id)
     try:
@@ -164,12 +188,17 @@ def _release_inference_cache() -> None:
 def _spawn(cmd: list) -> subprocess.Popen:
     global _process, _process_group_id
     _release_inference_cache()
+    with _lock:
+        stop_file = _stop_file
+    env = {**os.environ, "PYTHONUNBUFFERED": "1", "PYTHONIOENCODING": "utf-8"}
+    if stop_file:
+        env["MISTRVC_STOP_FILE"] = stop_file
     kwargs = {
         "cwd": PROJECT_ROOT,
         "stdout": subprocess.PIPE,
         "stderr": subprocess.STDOUT,
         "stdin": subprocess.DEVNULL,
-        "env": {**os.environ, "PYTHONUNBUFFERED": "1", "PYTHONIOENCODING": "utf-8"},
+        "env": env,
     }
     if os.name == "nt":
         kwargs["creationflags"] = subprocess.CREATE_NEW_PROCESS_GROUP
@@ -193,11 +222,12 @@ def _run_commands(job: _Job, commands: list) -> None:
     отключились, поток продолжает читать вывод (иначе pipe переполнился бы
     и обучающий процесс завис на записи) и печатать его в консоль.
     """
-    global _process, _process_group_id, _job_active
+    global _process, _process_group_id, _job_active, _stop_file
     try:
         for cmd in commands:
             with _lock:
                 if _stop_requested:
+                    print("[!] Остановлено пользователем.", flush=True)
                     job.finish("[!] Остановлено пользователем.")
                     return
             # Аргументы могли дописаться в cmd после command(): приводим к str,
@@ -250,6 +280,7 @@ def _run_commands(job: _Job, commands: list) -> None:
             with _lock:
                 stopped = _stop_requested
             if stopped:
+                print("[!] Остановлено пользователем.", flush=True)
                 job.finish("[!] Остановлено пользователем.")
                 return
             if proc.returncode != 0:
@@ -267,11 +298,12 @@ def _run_commands(job: _Job, commands: list) -> None:
             _job_active = False
             _process = None
             _process_group_id = None
+            _stop_file = None
 
 
-def start_job(title: str, commands: list, prefix: str = "") -> _Job:
+def start_job(title: str, commands: list, prefix: str = "", stop_file=None) -> _Job:
     """Запускает задачу в фоновом потоке и сразу возвращает её состояние."""
-    global _job, _stop_requested, _job_active
+    global _job, _stop_requested, _job_active, _stop_file
     if commands and isinstance(commands[0], str):
         commands = [commands]
     with _lock:
@@ -281,6 +313,14 @@ def start_job(title: str, commands: list, prefix: str = "") -> _Job:
             )
         _stop_requested = False
         _job_active = True
+        _stop_file = stop_file
+        # Флаг мог остаться от принудительно убитого прошлого запуска — убираем,
+        # иначе новое обучение остановилось бы после первой же эпохи.
+        if stop_file:
+            try:
+                os.remove(stop_file)
+            except OSError:
+                pass
         _job = _Job(title, prefix)
         job = _job
     threading.Thread(
@@ -308,11 +348,11 @@ def watch_job(job: _Job | None = None):
         time.sleep(POLL_INTERVAL)
 
 
-def run_job(title: str, commands: list, prefix: str = ""):
+def run_job(title: str, commands: list, prefix: str = "", stop_file=None):
     """Генератор для кнопки запуска: стартует задачу и отдаёт её журнал.
 
     Совместим со старым вызовом `yield from run_job(...)`, но выполнение
     теперь живёт в фоновом потоке (start_job), а не в этом генераторе.
     """
-    job = start_job(title, commands, prefix)
+    job = start_job(title, commands, prefix, stop_file)
     yield from watch_job(job)

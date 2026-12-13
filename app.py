@@ -33,6 +33,7 @@ import gradio as gr
 from assets.model_installer import check_and_install_models
 from assets.notebook_check import colab_check, kaggle_check
 from assets.paths import UVR_MODELS_DIR, UVR_OUTPUT_DIR
+from assets.update_check import REPO_URL, check_for_updates
 from assets.version import __version__, __version_info__
 from gradio_ui.common import model_dropdowns, refresh_models
 from gradio_ui.inference import conversion_tab
@@ -54,6 +55,8 @@ footer{display:none !important}
 .tab-container{justify-content:flex-start !important;overflow-x:auto !important;max-width:100% !important}
 .tab-container>button{flex-shrink:0 !important}
 }
+.update-banner{background:#fff3cd;border:1px solid #ffc107;color:#664d03;border-radius:8px;padding:10px 14px;margin:0 0 12px;text-align:center;font-size:14px}
+.update-banner a{color:#664d03;font-weight:600;text-decoration:underline}
 """
 
 SCROLL_TOP_JS = """() => {
@@ -111,6 +114,9 @@ def get_title() -> str:
 settings = load_settings()
 theme_color = settings.get("theme_color", DEFAULT_SETTINGS["theme_color"])
 
+# Проверка обновлений форка при запуске (в оффлайне пропускается).
+_new_version = None if is_offline_mode() else check_for_updates()
+
 with gr.Blocks(
     title=get_title(),
     css=APP_CSS,
@@ -123,6 +129,14 @@ with gr.Blocks(
         radius_size="lg",
     ),
 ) as MistRVC:
+    if _new_version:
+        gr.HTML(
+            "<div class='update-banner'>"
+            f"⚠️ Вышла новая версия MistRVC: <b>v{_new_version}</b> "
+            f"(у вас v{__version__}). "
+            f"<a href='{REPO_URL}' target='_blank'>Открыть репозиторий</a>"
+            "</div>"
+        )
     with gr.Tab("Конвертация") as conversion_tab_ui:
         conversion_tab()
     # список обновляем при каждом открытии вкладки, а не только кнопкой.
@@ -189,12 +203,21 @@ if __name__ == "__main__":
         "Jupyter Notebook" if RUN_FROM_JUPYTER_NOTEBOOKS else "LocalHost",
     )
 
-    # Красивый вывод версии
-    print(f"\n╔{'═' * 42}╗")
-    print(f"║{'MistRVC v' + __version__:^42}║")
+    # Красивый вывод версии: ширина рамки подстраивается под содержимое
+    banner_lines = [f"MistRVC v{__version__}"]
     if __version_info__["is_prerelease"]:
-        print(f"║{'[!] Pre-release версия':^42}║")
-    print(f"╚{'═' * 42}╝\n")
+        banner_lines.append("[!] Pre-release версия")
+    banner_width = max(len(line) for line in banner_lines) + 4
+    print(f"\n╔{'═' * banner_width}╗")
+    for banner_line in banner_lines:
+        print(f"║{banner_line:^{banner_width}}║")
+    print(f"╚{'═' * banner_width}╝\n")
+
+    if _new_version:
+        print(
+            f"[!] Доступна новая версия MistRVC: v{_new_version} "
+            f"(у вас v{__version__}). {REPO_URL}"
+        )
 
     if uvr_ui is None:
         print("[!] PolUVR: импорт не удался, вкладка PolUVR будет отключена!")

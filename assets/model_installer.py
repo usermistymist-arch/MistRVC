@@ -113,8 +113,11 @@ def ensure_pretrains(choice, sample_rate):
         if os.path.isfile(local_path):
             yield f"  {os.path.basename(local_path)} уже установлен"
         else:
-            remote = f"{PRETRAINS_BASE_URL}{rate}/{remote_file}"
-            yield f"⬇ Скачиваю {choice} ({rate}, {kind})…"
+            if remote_file.startswith(("http://", "https://")):
+                remote = remote_file
+            else:
+                remote = f"{PRETRAINS_BASE_URL}{rate}/{remote_file}"
+            yield f"Загрузка {choice} ({rate}, {kind})…"
             yield from download_with_progress(remote, local_path)
         paths[kind] = local_path
     return paths["G"], paths["D"]
