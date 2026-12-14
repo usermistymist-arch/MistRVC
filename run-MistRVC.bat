@@ -36,7 +36,7 @@ echo.
 exit /b 0
 
 :running_interface
-cls
+if not defined MISTRVC_NO_CLS cls
 echo ==== Starting MistRVC ====
 
 if not exist "%SCRIPT%" (

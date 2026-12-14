@@ -60,18 +60,24 @@ try:
         np.random.shuffle(big_npy_idx)
         big_npy = big_npy[big_npy_idx]
 
-        if big_npy.shape[0] > 2e5 and index_algorithm in ("Auto", "KMeans"):
-            big_npy = (
-                MiniBatchKMeans(
-                    n_clusters=10000,
-                    verbose=True,
-                    batch_size=256 * cpu_count(),
-                    compute_labels=False,
-                    init="random",
+        total = big_npy.shape[0]
+        # Faiss — все векторы (размер растёт с датасетом), KMeans — всегда
+        # 10 000 центроидов (~30 МБ), Auto — сжатие только свыше 200 000 векторов.
+        if index_algorithm == "KMeans" or (index_algorithm == "Auto" and total > 2e5):
+            clusters = min(10000, total)
+            if clusters < total:
+                print(f"KMeans: {total} векторов → {clusters} центроидов")
+                big_npy = (
+                    MiniBatchKMeans(
+                        n_clusters=clusters,
+                        verbose=False,
+                        batch_size=256 * cpu_count(),
+                        compute_labels=False,
+                        init="random",
+                    )
+                    .fit(big_npy)
+                    .cluster_centers_
                 )
-                .fit(big_npy)
-                .cluster_centers_
-            )
 
         n_ivf = min(int(16 * np.sqrt(big_npy.shape[0])), big_npy.shape[0] // 39)
 
@@ -92,7 +98,8 @@ try:
             index_added.add(big_npy[i : i + batch_size_add])
 
         faiss.write_index(index_added, index_filepath)
-        print(f"✓ Индекс успешно сохранен - '{index_filepath}'")
+        size_mb = os.path.getsize(index_filepath) / 1024 / 1024
+        print(f"✓ Индекс успешно сохранен - '{index_filepath}' ({size_mb:.1f} МБ)")
 
 except Exception as error:
     print(f"Произошла ошибка при извлечении индекса: {error}")

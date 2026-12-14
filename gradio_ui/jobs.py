@@ -29,6 +29,7 @@ _lock = threading.Lock()
 _process = None
 _process_group_id = None
 _stop_requested = False
+_force_stopped = False  # Процесс убит принудительно (повторное нажатие кнопки)
 _job_active = False
 _job = None  # Текущая или последняя завершённая задача (_Job)
 _stop_file = None  # Путь к файлу мягкой остановки (задаётся только для обучения)
@@ -116,7 +117,7 @@ def _kill_process_tree(proc: subprocess.Popen, sig: int, process_group_id=None) 
 
 def request_stop() -> str:
     """Обработчик кнопки «Остановить». Вызывается с queue=False."""
-    global _stop_requested
+    global _stop_requested, _force_stopped
     with _lock:
         already_requested = _stop_requested
         _stop_requested = True
@@ -136,6 +137,7 @@ def request_stop() -> str:
         try:
             with open(stop_file, "w", encoding="utf-8") as f:
                 f.write("stop\n")
+            bar = "=" * 70
             message = (
                 "[!] Остановка запрошена: обучение завершит текущую эпоху, сохранит "
                 "чекпоинт и модель последней эпохи, затем остановится. "
@@ -143,13 +145,20 @@ def request_stop() -> str:
                 "без сохранения."
             )
             # Тот же приём, что в _run_commands: завершённая строка поверх tqdm-бара.
-            print("\r" + message, flush=True)
+            # Верхнюю рамку добиваем пробелами: она короче живого бара, и без
+            # запаса справа от «=» остался бы незакрашенный хвост tqdm.
+            print("\r" + bar.ljust(200), flush=True)
+            print(message, flush=True)
+            print(bar, flush=True)
             if job is not None:
-                job.append(message)
+                for line in (bar, message, bar):
+                    job.append(line)
             return ""
         except OSError:
             pass  # не удалось поставить флаг — останавливаем принудительно
 
+    with _lock:
+        _force_stopped = True
     _kill_process_tree(proc, signal.SIGTERM, process_group_id)
     try:
         proc.wait(timeout=5)
@@ -191,6 +200,14 @@ def _spawn(cmd: list) -> subprocess.Popen:
     with _lock:
         stop_file = _stop_file
     env = {**os.environ, "PYTHONUNBUFFERED": "1", "PYTHONIOENCODING": "utf-8"}
+    # resource_tracker — отдельный интерпретатор: warnings.filterwarnings из
+    # train.py до него не доходит. Глушим только его сообщение об осиротевших
+    # семафорах — при принудительном убийстве воркеров оно неизбежно и безвредно.
+    tracker_filter = "ignore:resource_tracker:UserWarning"
+    inherited = env.get("PYTHONWARNINGS")
+    env["PYTHONWARNINGS"] = (
+        f"{inherited},{tracker_filter}" if inherited else tracker_filter
+    )
     if stop_file:
         env["MISTRVC_STOP_FILE"] = stop_file
     kwargs = {
@@ -231,9 +248,8 @@ def _run_commands(job: _Job, commands: list) -> None:
                     job.finish("[!] Остановлено пользователем.")
                     return
             # Аргументы могли дописаться в cmd после command(): приводим к str,
-            # иначе join и Popen падают на числах.
+            # иначе Popen падает на числах.
             cmd = [str(part) for part in cmd]
-            job.append(f"$ {' '.join(cmd)}")
             proc = _spawn(cmd)
             buffer = ""
             live = ""
@@ -279,9 +295,16 @@ def _run_commands(job: _Job, commands: list) -> None:
             proc.wait()
             with _lock:
                 stopped = _stop_requested
+                forced = _force_stopped
             if stopped:
-                print("[!] Остановлено пользователем.", flush=True)
-                job.finish("[!] Остановлено пользователем.")
+                if forced:
+                    message = "[!] Принудительно остановлено пользователем."
+                    print(message, flush=True)
+                    job.finish(message)
+                else:
+                    # Мягкая остановка: train.py сам сообщил, что чекпоинт и
+                    # модель последней эпохи сохранены, — повторять незачем.
+                    job.finish("")
                 return
             if proc.returncode != 0:
                 job.finish(f"[X] Ошибка (код {proc.returncode}). Смотрите журнал выше.")
@@ -298,12 +321,19 @@ def _run_commands(job: _Job, commands: list) -> None:
             _job_active = False
             _process = None
             _process_group_id = None
+            stop_file = _stop_file
             _stop_file = None
+        # Флаг мягкой остановки переживать задачу не должен.
+        if stop_file:
+            try:
+                os.remove(stop_file)
+            except OSError:
+                pass
 
 
 def start_job(title: str, commands: list, prefix: str = "", stop_file=None) -> _Job:
     """Запускает задачу в фоновом потоке и сразу возвращает её состояние."""
-    global _job, _stop_requested, _job_active, _stop_file
+    global _job, _stop_requested, _force_stopped, _job_active, _stop_file
     if commands and isinstance(commands[0], str):
         commands = [commands]
     with _lock:
@@ -312,6 +342,7 @@ def start_job(title: str, commands: list, prefix: str = "", stop_file=None) -> _
                 "Другая задача ещё выполняется — дождитесь её или остановите."
             )
         _stop_requested = False
+        _force_stopped = False
         _job_active = True
         _stop_file = stop_file
         # Флаг мог остаться от принудительно убитого прошлого запуска — убираем,

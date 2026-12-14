@@ -133,6 +133,7 @@ def get_hparams():
     )
     parser.add_argument("--pretrain_g", type=str, default=None)
     parser.add_argument("--pretrain_d", type=str, default=None)
+    parser.add_argument("--pretrain_name", type=str, default=None)
     parser.add_argument("--gpus", type=str, default="0")
     parser.add_argument(
         "--save_to_zip", type=_strtobool, choices=[True, False], default=False
@@ -253,10 +254,13 @@ def get_hparams():
     print(f"{'Частота дискретизации:':<30} {hparams.data.sample_rate} Hz")
     print(f"{'Вокодер:':<30} HiFi-GAN")
     print(f"{'Оптимизатор:':<30} AdamW")
+    # Имя набора из интерфейса; для своих претрейнов и запуска из CLI — имя файла.
     if args.pretrain_g:
-        print(f"{'Претрейн G:':<30} {hparams.pretrain_g}")
+        label = args.pretrain_name or os.path.basename(hparams.pretrain_g)
+        print(f"{'Претрейн G:':<30} {label}")
     if args.pretrain_d:
-        print(f"{'Претрейн D:':<30} {hparams.pretrain_d}")
+        label = args.pretrain_name or os.path.basename(hparams.pretrain_d)
+        print(f"{'Претрейн D:':<30} {label}")
     print(f"{'Сохранение в ZIP:':<30} {'Да' if hparams.save_to_zip else 'Нет'}")
     print(f"{'Точность моделей:':<30} {'float16' if hparams.save_half else 'float32'}")
     print(f"{'Скорость обучения D:':<30} {hparams.d_lr_multiplier}")
@@ -522,8 +526,6 @@ def run(hps, rank, n_gpus, device, device_id):
                 # Default претрейн содержит одинаковые строки emb_g (0 и 1): такие спикеры
                 # получают одинаковое условие и звучат одним голосом. Разводим
                 # строки своих спикеров случайной инициализацией того же масштаба.
-                if rank == 0:
-                    print("Переинициализация emb_g...", flush=True)
                 speakers_path = os.path.join(hps.model_dir, "speakers.txt")
                 if os.path.exists(speakers_path):
                     with open(speakers_path, encoding="utf-8") as file:
@@ -542,12 +544,6 @@ def run(hps, rank, n_gpus, device, device_id):
                     # Это сохраняет тот же порядок величин, к которому привык декодер
                     scale = float(rows.norm(dim=1).mean()) / (weight.shape[1] ** 0.5)
                     rows.normal_(0.0, scale)
-
-                if rank == 0:
-                    print(
-                        f"emb_g переинициализирован для {n_spk} спикеров (масштаб: {scale:.4f}).\n",
-                        flush=True,
-                    )
 
             if hps.pretrain_d not in ("", "None", None):
                 if rank == 0:

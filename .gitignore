@@ -49,3 +49,5 @@ ffmpeg-shared/
 # Локальный запуск
 settings.json
 logs/
+.mistrvc_update_*/
+*.pending

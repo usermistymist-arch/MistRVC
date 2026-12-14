@@ -5,6 +5,7 @@ import gradio as gr
 
 from assets.notebook_check import colab_check, kaggle_check
 from assets.paths import PROJECT_ROOT
+from gradio_ui.cheats import apply_code, style_outputs
 
 # Настройки там же, где модели обучения: Drive в Colab, working в Kaggle,
 # корень репозитория локально. MISTRVC_SETTINGS_DIR переопределяет.
@@ -120,9 +121,8 @@ def settings_tab():
     settings = load_settings()
     current_color = settings.get("theme_color", DEFAULT_SETTINGS["theme_color"])
 
-    with gr.Row():
+    with gr.Accordion("Цвет интерфейса", open=True):
         with gr.Column(scale=1):
-            gr.Markdown("### Цвет интерфейса")
             gr.Markdown(
                 "Изменения вступят в силу после перезапуска интерфейса (ячейки кода в Google Colab)."
             )
@@ -132,10 +132,27 @@ def settings_tab():
                 value=current_color,
             )
             apply_btn = gr.Button("Сохранить цвет", variant="primary")
-            status_text = gr.Textbox(label="Статус", interactive=False)
+
+    with gr.Accordion("Чит-коды", open=False):
+        with gr.Column(scale=1):
+            cheat_input = gr.Textbox(
+                label="Чит-код",
+                placeholder="Введите код",
+            )
+            cheat_btn = gr.Button("Активировать", variant="primary")
+
+    status_text = gr.Textbox(label="Статус", interactive=False)
 
     apply_btn.click(
         fn=apply_theme,
         inputs=[color_dropdown],
         outputs=[status_text],
+    )
+
+    cheat_btn.click(
+        fn=apply_code,
+        inputs=[cheat_input],
+        outputs=[*style_outputs(), status_text],
+        show_progress="hidden",
+        api_name=False,
     )

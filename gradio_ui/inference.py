@@ -286,7 +286,9 @@ def _single_conversion_tab():
         outputs=[loaded_audio_dropdown],
         api_name=False,
     )
-    loaded_audio_dropdown.change(
+    # .select, а не .change: программный сброс списка (value=None после
+    # загрузки файла) не должен затирать путь только что загруженного аудио.
+    loaded_audio_dropdown.select(
         _pick_loaded_audio,
         inputs=[loaded_audio_dropdown],
         outputs=[song_input],

@@ -55,6 +55,11 @@ PROBE_SIZE_INFO = (
     "уходят из обучения."
 )
 F0_METHODS = ["rmvpe", "hpa-rmvpe"]
+INDEX_METHODS = ["Auto", "Faiss", "KMeans"]
+INDEX_INFO = (
+    "Faiss — точнее, но индекс растёт вместе с датасетом. "
+    "KMeans — индекс не больше ≈30.1 МБ, тембр чуть грубее."
+)
 AUDIO_EXTENSIONS = (
     ".wav",
     ".mp3",
@@ -68,6 +73,11 @@ AUDIO_EXTENSIONS = (
     ".webm",
     ".mp4",
 )
+
+
+# Флаг мягкой остановки нужен только для обмена между процессами на этой
+# машине, поэтому лежит в локальном temp, а не в папке модели на Google Drive.
+STOP_FILE = os.path.join(tempfile.gettempdir(), "mistrvc_stop.request")
 
 
 # Единственный источник порядка параметров обучения: сигнатуры функций,
@@ -245,7 +255,7 @@ def _extract_features(model_name, sample_rate, f0_method, include_mutes):
     )
 
 
-def _train_index(model_name):
+def _train_index(model_name, index_method):
     model_name = _require_name(model_name)
     _require_logs_dir()
     features = os.path.join(_exp_dir(model_name), "data", "features")
@@ -253,7 +263,11 @@ def _train_index(model_name):
         raise gr.Error("Нет признаков — сначала извлеките их.")
     yield from run_job(
         f"Индекс «{model_name}»",
-        command("rvc.training.preprocess.extract_index", _exp_dir(model_name), "Auto"),
+        command(
+            "rvc.training.preprocess.extract_index",
+            _exp_dir(model_name),
+            str(index_method or "Auto"),
+        ),
     )
 
 
@@ -565,14 +579,24 @@ def _resolve_pretrains(pretrain, pretrain_g, pretrain_d, sample_rate, exp_dir):
 
 
 def _drain(generator):
-    """Прогоняет генератор до конца, показывая накопленный журнал.
+    r"""Прогоняет генератор до конца, показывая накопленный журнал.
+    Строка с ведущим "\r" — живой прогресс: она заменяет предыдущую такую же,
+    а следующая обычная строка встаёт на её место.
 
     Возвращает (строки, return-значение генератора).
     """
     lines = []
+    live = False  # последняя строка журнала — обновляемый прогресс
     try:
         while True:
-            lines.append(next(generator))
+            raw = next(generator)
+            is_live = raw.startswith("\r")
+            text = raw[1:] if is_live else raw
+            if live:
+                lines[-1] = text
+            else:
+                lines.append(text)
+            live = is_live
             yield "\n".join(lines)
     except StopIteration as done:
         return lines, done.value
@@ -692,11 +716,14 @@ def _train_model(model_name, *values):
     )
     if resolved_g and resolved_d:
         cmd += ["--pretrain_g", resolved_g, "--pretrain_d", resolved_d]
+        # Встроенный набор — показываем его имя; свои претрейны останутся именем файла.
+        if not (pretrain_g or "").strip() and not (pretrain_d or "").strip():
+            cmd += ["--pretrain_name", str(pretrain)]
     yield from run_job(
         f"Обучение «{model_name}»",
         cmd,
         prefix="\n".join(notes),
-        stop_file=os.path.join(exp_dir, "stop.request"),
+        stop_file=STOP_FILE,
     )
 
 
@@ -732,6 +759,13 @@ def training_tab():
                 )
                 include_mutes = gr.Slider(
                     minimum=0, maximum=10, step=1, value=2, label="Мьют-файлов"
+                )
+            with gr.Row(equal_height=True):
+                index_method = gr.Dropdown(
+                    INDEX_METHODS,
+                    value="Auto",
+                    label="Построение индекса",
+                    info=INDEX_INFO,
                 )
             with gr.Row(equal_height=True):
                 slice_btn = gr.Button("1. Нарезать на сегменты", variant="primary")
@@ -945,7 +979,7 @@ def training_tab():
     ).then(_step_states, inputs=model_name, outputs=step_buttons, api_name=False)
     index_btn.click(
         _train_index,
-        inputs=model_name,
+        inputs=[model_name, index_method],
         outputs=log,
     ).then(_step_states, inputs=model_name, outputs=step_buttons, api_name=False)
     train_btn.click(

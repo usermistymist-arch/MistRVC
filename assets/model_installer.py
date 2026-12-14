@@ -86,7 +86,11 @@ def download_with_progress(url, path):
                 percent = done * 100 // total
                 if percent >= last_shown + 5:
                     last_shown = percent
-                    yield f"  ⬇ {os.path.basename(path)}: {percent}% ({done // 1024 // 1024}/{total // 1024 // 1024} МБ)"
+                    # "\r" — метка живой строки: журнал обновляет её на месте.
+                    yield (
+                        f"\r  {os.path.basename(path)}: {percent}% "
+                        f"({done // 1024 // 1024}/{total // 1024 // 1024} МБ)"
+                    )
     os.replace(tmp_path, path)
     yield f"  {os.path.basename(path)} ({done // 1024 // 1024} МБ)"
 

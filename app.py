@@ -35,6 +35,7 @@ from assets.notebook_check import colab_check, kaggle_check
 from assets.paths import UVR_MODELS_DIR, UVR_OUTPUT_DIR
 from assets.update_check import REPO_URL, check_for_updates
 from assets.version import __version__, __version_info__
+from gradio_ui.cheats import style_slot
 from gradio_ui.common import model_dropdowns, refresh_models
 from gradio_ui.inference import conversion_tab
 from gradio_ui.jobs import watch_job
@@ -129,6 +130,8 @@ with gr.Blocks(
         radius_size="lg",
     ),
 ) as MistRVC:
+    # Слот под CSS чит-кодов: создаётся до вкладок, чтобы события могли его обновлять.
+    style_slot()
     if _new_version:
         gr.HTML(
             "<div class='update-banner'>"
