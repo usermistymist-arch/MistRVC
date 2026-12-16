@@ -1,5 +1,6 @@
 import os
 import re
+import zipfile
 
 import requests
 from tqdm import tqdm
@@ -25,28 +26,63 @@ os.makedirs(EMBEDDERS_DIR, exist_ok=True)
 os.makedirs(PRETRAINS_DIR, exist_ok=True)
 
 
+def is_valid_checkpoint(path) -> bool:
+    """Проверяет, что файл — целый zip-архив чекпоинта PyTorch.
+
+    Читает только центральный каталог zip (последние килобайты), а не весь
+    файл, поэтому проверка мгновенная даже на сотнях мегабайт. Ловит ровно
+    тот случай, на котором падает torch.load: «failed finding central
+    directory» — оборванную закачку или страницу ошибки вместо весов.
+    """
+    try:
+        with zipfile.ZipFile(path) as archive:
+            return any(name.endswith("data.pkl") for name in archive.namelist())
+    except Exception:
+        return False
+
+
 def dl_model(link, model_name, dir_name):
     file_path = os.path.join(dir_name, model_name)
     if os.path.exists(file_path):
-        return  # Пропускаем загрузку, если файл уже существует
+        if is_valid_checkpoint(file_path):
+            return  # Файл на месте и читается — качать не нужно.
+        print(f"[!] {model_name} повреждён, скачиваю заново…")
+        os.remove(file_path)
 
-    r = requests.get(f"{link}{model_name}", stream=True)
+    # Качаем в .part и подменяем целевой файл только после проверки: иначе
+    # обрыв связи оставляет битый файл, который потом считается установленным.
+    tmp_path = file_path + ".part"
+    r = requests.get(f"{link}{model_name}", stream=True, timeout=(15, 60))
     r.raise_for_status()
 
+    # content-length описывает сжатое тело: при gzip размеры не сравнимы.
     total_size = int(r.headers.get("content-length", 0))
-    with (
-        open(file_path, "wb") as f,
-        tqdm(
-            desc=f"Установка {model_name}",
-            total=total_size,
-            unit="iB",
-            unit_scale=True,
-            unit_divisor=1024,
-        ) as bar,
-    ):
-        for chunk in r.iter_content(chunk_size=8192):
-            f.write(chunk)
-            bar.update(len(chunk))
+    if r.headers.get("content-encoding", "identity").lower() != "identity":
+        total_size = 0
+    try:
+        with (
+            open(tmp_path, "wb") as f,
+            tqdm(
+                desc=f"Установка {model_name}",
+                total=total_size,
+                unit="iB",
+                unit_scale=True,
+                unit_divisor=1024,
+            ) as bar,
+        ):
+            for chunk in r.iter_content(chunk_size=8192):
+                f.write(chunk)
+                bar.update(len(chunk))
+
+        downloaded = os.path.getsize(tmp_path)
+        if total_size and downloaded != total_size:
+            raise OSError(f"скачано {downloaded} из {total_size} байт")
+        if not is_valid_checkpoint(tmp_path):
+            raise OSError("файл не читается как чекпоинт PyTorch")
+        os.replace(tmp_path, file_path)
+    finally:
+        if os.path.exists(tmp_path):
+            os.remove(tmp_path)
 
 
 def check_and_install_models():
@@ -69,29 +105,42 @@ def check_and_install_models():
 
 def download_with_progress(url, path):
     """Качает файл, отдавая строки прогресса. Качает во временный файл."""
-    response = requests.get(url, stream=True)
+    response = requests.get(url, stream=True, timeout=(15, 60))
     if response.status_code != 200:
         raise ValueError(f"Не удалось скачать {url}: HTTP {response.status_code}")
 
+    # content-length описывает сжатое тело: при gzip размеры не сравнимы.
     total = int(response.headers.get("content-length", 0))
+    if response.headers.get("content-encoding", "identity").lower() != "identity":
+        total = 0
     done, last_shown = 0, -1
     tmp_path = path + ".part"
-    with open(tmp_path, "wb") as out:
-        for chunk in response.iter_content(chunk_size=1024 * 1024):
-            if not chunk:
-                continue
-            out.write(chunk)
-            done += len(chunk)
-            if total:
-                percent = done * 100 // total
-                if percent >= last_shown + 5:
-                    last_shown = percent
-                    # "\r" — метка живой строки: журнал обновляет её на месте.
-                    yield (
-                        f"\r  {os.path.basename(path)}: {percent}% "
-                        f"({done // 1024 // 1024}/{total // 1024 // 1024} МБ)"
-                    )
-    os.replace(tmp_path, path)
+    try:
+        with open(tmp_path, "wb") as out:
+            for chunk in response.iter_content(chunk_size=1024 * 1024):
+                if not chunk:
+                    continue
+                out.write(chunk)
+                done += len(chunk)
+                if total:
+                    percent = done * 100 // total
+                    if percent >= last_shown + 5:
+                        last_shown = percent
+                        # "\r" — метка живой строки: журнал обновляет её на месте.
+                        yield (
+                            f"\r  {os.path.basename(path)}: {percent}% "
+                            f"({done // 1024 // 1024}/{total // 1024 // 1024} МБ)"
+                        )
+        # Подменяем целевой файл только целым: обрыв связи иначе оставит
+        # огрызок, который потом навсегда считается установленным.
+        if total and done != total:
+            raise OSError(f"скачано {done} из {total} байт")
+        if not is_valid_checkpoint(tmp_path):
+            raise OSError("файл не читается как чекпоинт PyTorch")
+        os.replace(tmp_path, path)
+    finally:
+        if os.path.exists(tmp_path):
+            os.remove(tmp_path)
     yield f"  {os.path.basename(path)} ({done // 1024 // 1024} МБ)"
 
 
@@ -114,6 +163,9 @@ def ensure_pretrains(choice, sample_rate):
     paths = {}
     for kind, remote_file in (("D", d_file), ("G", g_file)):
         local_path = os.path.join(PRETRAINS_DIR, f"{safe_name}_{rate}_{kind}.pth")
+        if os.path.isfile(local_path) and not is_valid_checkpoint(local_path):
+            yield f"  [!] {os.path.basename(local_path)} повреждён — скачиваю заново…"
+            os.remove(local_path)
         if os.path.isfile(local_path):
             yield f"  {os.path.basename(local_path)} уже установлен"
         else:

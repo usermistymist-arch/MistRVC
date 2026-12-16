@@ -21,6 +21,7 @@ from gradio_ui.common import (
     wire_file_or_path,
 )
 from gradio_ui.settings import DEFAULT_SETTINGS, update_filename_template
+from rvc.inference.cancel import ConversionCancelled
 
 AUDIO_EXTENSIONS = (
     ".wav",
@@ -94,20 +95,26 @@ def _convert(
     filename_template = _normalized_template(name_template)
     speaker_id_int, speaker_name = _resolve_speaker(rvc_model, speaker_id)
 
-    return rvc_infer(
-        rvc_model=rvc_model,
-        input_path=input_path,
-        f0_method=f0_method,
-        rvc_pitch=rvc_pitch,
-        protect=protect,
-        index_rate=index_rate,
-        volume_envelope=volume_envelope,
-        output_format=output_format,
-        speaker_id=speaker_id_int,
-        speaker_name=speaker_name,
-        filename_template=filename_template,
-        progress=progress,
-    )
+    try:
+        return rvc_infer(
+            rvc_model=rvc_model,
+            input_path=input_path,
+            f0_method=f0_method,
+            rvc_pitch=rvc_pitch,
+            protect=protect,
+            index_rate=index_rate,
+            volume_envelope=volume_envelope,
+            output_format=output_format,
+            speaker_id=speaker_id_int,
+            speaker_name=speaker_name,
+            filename_template=filename_template,
+            progress=progress,
+        )
+    except ConversionCancelled:
+        # Запрос устарел: результат не показываем и ошибку не поднимаем —
+        # плеер остаётся за новой конвертацией.
+        print("[i] Конвертация прервана новым запросом.")
+        return gr.update()
 
 
 def _convert_batch(
@@ -130,22 +137,32 @@ def _convert_batch(
     speaker_id_int, speaker_name = _resolve_speaker(rvc_model, speaker_id)
 
     output_dir = _unique_batch_dir()
-    summary = rvc_batch_infer(
-        rvc_model=rvc_model,
-        dir_input=dir_input,
-        files=files,
-        output_dir=output_dir,
-        f0_method=f0_method,
-        rvc_pitch=rvc_pitch,
-        protect=protect,
-        index_rate=index_rate,
-        volume_envelope=volume_envelope,
-        output_format=output_format,
-        speaker_id=speaker_id_int,
-        speaker_name=speaker_name,
-        filename_template=filename_template,
-        progress=progress,
-    )
+    try:
+        summary = rvc_batch_infer(
+            rvc_model=rvc_model,
+            dir_input=dir_input,
+            files=files,
+            output_dir=output_dir,
+            f0_method=f0_method,
+            rvc_pitch=rvc_pitch,
+            protect=protect,
+            index_rate=index_rate,
+            volume_envelope=volume_envelope,
+            output_format=output_format,
+            speaker_id=speaker_id_int,
+            speaker_name=speaker_name,
+            filename_template=filename_template,
+            progress=progress,
+        )
+    except ConversionCancelled:
+        print("[i] Пакетная конвертация прервана новым запросом.")
+        # Отмена до первого файла оставляет пустую папку пакета — убираем.
+        # Непустую os.rmdir не тронет: готовые файлы остаются пользователю.
+        try:
+            os.rmdir(output_dir)
+        except OSError:
+            pass
+        return gr.update()
     results = sorted(
         os.path.join(output_dir, name)
         for name in os.listdir(output_dir)
@@ -325,6 +342,9 @@ def _single_conversion_tab():
             settings["name_template"],
         ],
         outputs=[converted_voice],
+        # Без лимита конкурентности: повторное нажатие стартует сразу и
+        # обрывает предыдущий запрос, а не ждёт его в очереди.
+        concurrency_limit=None,
     )
     return loaded_audio_dropdown
 
@@ -380,6 +400,8 @@ def _batch_conversion_tab():
             settings["name_template"],
         ],
         outputs=[batch_result],
+        # То же: новый пакет обрывает идущий (и одиночную конвертацию тоже).
+        concurrency_limit=None,
     )
     return batch_files
 

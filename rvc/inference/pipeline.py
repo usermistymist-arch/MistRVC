@@ -239,8 +239,13 @@ class VC:
         index_rate,
         volume_envelope,
         protect,
+        check_cancel=None,
     ):
-        """Основной конвейер для преобразования аудио."""
+        """Основной конвейер для преобразования аудио.
+
+        check_cancel — необязательная контрольная точка: вызывается на
+        границах этапов и сегментов и бросает исключение, если запрос устарел.
+        """
         index = big_npy = None
         if file_index and os.path.exists(file_index) and index_rate != 0:
             try:
@@ -274,6 +279,8 @@ class VC:
         sid = torch.tensor(sid, device=self.device).unsqueeze(0).long()
 
         pitch, pitchf = self.get_f0(audio_pad, p_len, pitch, f0_min, f0_max, f0_method)
+        if check_cancel is not None:
+            check_cancel()
         pitch = pitch[:p_len]
         pitchf = pitchf[:p_len]
 
@@ -284,6 +291,9 @@ class VC:
         pitchf_tensor = torch.tensor(pitchf, device=self.device).unsqueeze(0).float()
 
         for t in tqdm(opt_ts, desc="Конвертация"):
+            # Новый запрос обрывает этот на границе сегмента.
+            if check_cancel is not None:
+                check_cancel()
             t = t // self.window * self.window
 
             audio_segment = audio_pad[s : t + self.t_pad2]
@@ -309,6 +319,9 @@ class VC:
                 )[self.t_pad_tgt : -self.t_pad_tgt],
             )
             s = t
+
+        if check_cancel is not None:
+            check_cancel()
 
         pitch_segment = (
             pitch_tensor[:, t // self.window :] if t is not None else pitch_tensor

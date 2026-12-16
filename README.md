@@ -20,8 +20,8 @@
 
 ### Локально (Windows / Linux / macOS)
   Один раз запустите установщик, затем лаунчер:
-  - Windows: `run-MistRVC-installer.bat`, потом `run-MistRVC.bat`
-  - Linux/macOS: `./run-MistRVC-installer.sh`, потом `./run-MistRVC.sh`
+  - Windows: `install-MistRVC.bat`, потом `run-MistRVC.bat`
+  - Linux/macOS: `./install-MistRVC.sh`, потом `./run-MistRVC.sh`
 
   Либо после установщика запускайте лаунчер с автообновлением — он сверяет версию с GitHub и скачивает только изменённые файлы:
   - Windows: `update-and-run-MistRVC.bat`

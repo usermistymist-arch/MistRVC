@@ -139,7 +139,10 @@ def get_hparams():
         "--save_to_zip", type=_strtobool, choices=[True, False], default=False
     )
     parser.add_argument(
-        "--save_half", type=_strtobool, choices=[True, False], default=True
+        "--save_precision",
+        type=str,
+        choices=["half", "half_final", "full"],
+        default="half_final",
     )
     parser.add_argument("--d_lr_multiplier", type=float, default=1.0)
     parser.add_argument("--d_grad_max_norm", type=float, default=0.0)
@@ -218,7 +221,7 @@ def get_hparams():
     hparams.pretrain_d = args.pretrain_d
     hparams.gpus = args.gpus
     hparams.save_to_zip = args.save_to_zip
-    hparams.save_half = args.save_half
+    hparams.save_precision = args.save_precision
     hparams.d_lr_multiplier = args.d_lr_multiplier
     hparams.d_grad_max_norm = args.d_grad_max_norm
     hparams.d_label_smoothing = args.d_label_smoothing
@@ -262,7 +265,12 @@ def get_hparams():
         label = args.pretrain_name or os.path.basename(hparams.pretrain_d)
         print(f"{'Претрейн D:':<30} {label}")
     print(f"{'Сохранение в ZIP:':<30} {'Да' if hparams.save_to_zip else 'Нет'}")
-    print(f"{'Точность моделей:':<30} {'float16' if hparams.save_half else 'float32'}")
+    precision_note = {
+        "half": "float16 (все эпохи)",
+        "half_final": "float16, финальная модель - float32",
+        "full": "float32 (все эпохи)",
+    }[hparams.save_precision]
+    print(f"{'Точность моделей:':<30} {precision_note}")
     print(f"{'Скорость обучения D:':<30} {hparams.d_lr_multiplier}")
     print(f"{'Потолок градиентов D:':<30} {hparams.d_grad_max_norm}")
     print(f"{'Сглаживание меток D:':<30} {hparams.d_label_smoothing}")
@@ -1033,6 +1041,12 @@ def train_and_evaluate(
             intermediate_path = os.path.join(
                 weights_dir, f"{hps.model_name}_e{epoch}_s{global_step}.pth"
             )
+            # Точность весов: «half_final» — половинная везде, кроме последней
+            # модели прогона (финальная эпоха или мягкая остановка пользователем).
+            half = hps.save_precision == "half" or (
+                hps.save_precision == "half_final"
+                and not (is_final_epoch or stop_requested)
+            )
             print(
                 extract_model(
                     hps,
@@ -1040,7 +1054,7 @@ def train_and_evaluate(
                     epoch,
                     global_step,
                     intermediate_path,
-                    hps.save_half,
+                    half,
                 ),
                 flush=True,
             )

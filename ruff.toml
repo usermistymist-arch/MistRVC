@@ -1,5 +1,13 @@
 target-version = "py313"
 
+# Ноутбук Colab — не обычный Python: магии (!git, %cd), формы @param и
+# JSON-структура ячеек. Ruff переписывает структуру .ipynb, поэтому
+# исключаем ноутбуки и из форматтера, и из линтера.
+extend-exclude = ["*.ipynb"]
+# Распространяем исключение и на явно переданные пути (редактор, pre-commit):
+# без этого ruff обработает файл, если путь указан напрямую.
+force-exclude = true
+
 [lint]
 select = [
     "E",    # pycodestyle errors

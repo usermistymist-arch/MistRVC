@@ -1,5 +1,14 @@
 import math
 
+import matplotlib
+
+# Только неинтерактивный бэкенд. На Windows matplotlib сам выбирает TkAgg:
+# фигуры создают Tk-объекты без GUI-цикла, их сборка мусора в фоновом потоке
+# сыплет «main thread is not in main loop», а GDI-битмапы копятся до краша
+# «Fail to allocate bitmap». Agg рисует в память: buffer_rgba() работает
+# нативно, tkinter не задействован вовсе.
+matplotlib.use("Agg")
+
 import matplotlib.pyplot as plt
 import numpy as np
 import torch

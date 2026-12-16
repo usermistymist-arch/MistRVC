@@ -1,6 +1,9 @@
+import _thread
 import logging
 import os
 import sys
+import threading
+import time
 import traceback
 import warnings
 from typing import Any
@@ -33,12 +36,12 @@ import gradio as gr
 from assets.model_installer import check_and_install_models
 from assets.notebook_check import colab_check, kaggle_check
 from assets.paths import UVR_MODELS_DIR, UVR_OUTPUT_DIR
-from assets.update_check import REPO_URL, check_for_updates
+from assets.update_check import check_for_updates
 from assets.version import __version__, __version_info__
 from gradio_ui.cheats import style_slot
 from gradio_ui.common import model_dropdowns, refresh_models
 from gradio_ui.inference import conversion_tab
-from gradio_ui.jobs import watch_job
+from gradio_ui.jobs import busy, request_stop, watch_job
 from gradio_ui.tools import tools_tab
 from gradio_ui.training import training_tab
 
@@ -46,9 +49,11 @@ from gradio_ui.training import training_tab
 DEFAULT_SERVER_NAME = "127.0.0.1"
 DEFAULT_PORT = 4000
 MAX_PORT_ATTEMPTS = 10
+RESTART_EXIT_CODE = 42  # лаунчер перезапускает приложение при этом коде выхода
 
 APP_CSS = """
 footer{display:none !important}
+html,body{overflow-anchor:none !important}
 .gradio-container{width:100% !important;max-width:1400px !important;margin:0 auto !important}
 .app-header{text-align:center !important}
 .tab-container{justify-content:center !important}
@@ -57,23 +62,63 @@ footer{display:none !important}
 .tab-container>button{flex-shrink:0 !important}
 }
 .update-banner{background:#fff3cd;border:1px solid #ffc107;color:#664d03;border-radius:8px;padding:10px 14px;margin:0 0 12px;text-align:center;font-size:14px}
-.update-banner a{color:#664d03;font-weight:600;text-decoration:underline}
+.update-banner,.update-banner b,.update-banner strong,.update-banner a{color:#664d03 !important}
 """
 
 SCROLL_TOP_JS = """() => {
     if ("scrollRestoration" in history) history.scrollRestoration = "manual";
+
+    // Окно принудительного удержания верха. Пока пользователь не трогал страницу,
+    // каждый кадр возвращаем её наверх: это переживает и поздний монтаж
+    // компонентов Gradio, и автофокус поля, и восстановление скролла браузером.
+    const ACTIVE_MS = 8000;
     let touched = false;
-    const mark = () => { touched = true; };
-    window.addEventListener("pointerdown", mark, { once: true, capture: true });
-    window.addEventListener("keydown", mark, { once: true, capture: true });
+    let deadline = 0;
+    let running = false;
+
+    const stop = () => { touched = true; };
+    for (const evt of ["pointerdown", "keydown", "wheel", "touchstart"]) {
+        window.addEventListener(evt, stop, { once: true, capture: true, passive: true });
+    }
+
+    // Прокручен может быть не только window, но и внутренний контейнер.
+    const scrollers = () => {
+        const app = document.querySelector("gradio-app");
+        const root = app && app.shadowRoot ? app.shadowRoot : document;
+        return [
+            document.scrollingElement,
+            document.documentElement,
+            document.body,
+            app,
+            root.querySelector(".gradio-container"),
+        ].filter(Boolean);
+    };
+
     const toTop = () => {
-        if (touched) return;
         const ae = document.activeElement;
         if (ae && ae !== document.body && typeof ae.blur === "function") ae.blur();
-        window.scrollTo(0, 0);
+        if (window.scrollY) window.scrollTo(0, 0);
+        for (const el of scrollers()) if (el.scrollTop) el.scrollTop = 0;
     };
-    toTop();
-    [50, 150, 400, 900, 1500].forEach((t) => setTimeout(toTop, t));
+
+    const tick = () => {
+        if (touched || performance.now() > deadline) { running = false; return; }
+        toTop();
+        requestAnimationFrame(tick);
+    };
+
+    const enforce = () => {
+        if (touched) return;
+        deadline = performance.now() + ACTIVE_MS;
+        if (!running) { running = true; requestAnimationFrame(tick); }
+    };
+
+    enforce();
+    // Возврат на вкладку и возврат из bfcache тоже начинают с верха.
+    window.addEventListener("pageshow", enforce);
+    document.addEventListener("visibilitychange", () => {
+        if (!document.hidden) enforce();
+    });
 }"""
 
 RUN_FROM_JUPYTER_NOTEBOOKS = colab_check() or kaggle_check()
@@ -135,9 +180,8 @@ with gr.Blocks(
     if _new_version:
         gr.HTML(
             "<div class='update-banner'>"
-            f"⚠️ Вышла новая версия MistRVC: <b>v{_new_version}</b> "
-            f"(у вас v{__version__}). "
-            f"<a href='{REPO_URL}' target='_blank'>Открыть репозиторий</a>"
+            "Данная версия MistRVC устарела! "
+            "Запустите <b>update-and-run-MistRVC</b> для обновления."
             "</div>"
         )
     with gr.Tab("Конвертация") as conversion_tab_ui:
@@ -200,6 +244,79 @@ def get_value_from_args(key: str, default: Any = None) -> Any:
     return default
 
 
+_exit_requested = False
+_restart_requested = False
+
+
+def _request_exit(restart: bool) -> None:
+    """Просит главный поток выйти из блокирующего цикла Gradio.
+
+    Gradio сам ловит KeyboardInterrupt и корректно закрывает сервер,
+    поэтому достаточно прервать главный поток. Первый запрос побеждает.
+    """
+    global _exit_requested, _restart_requested
+    if _exit_requested:
+        return
+    _exit_requested = True
+    _restart_requested = restart
+    _thread.interrupt_main()
+
+
+def _exit_when_job_done(restart: bool) -> None:
+    """Ждёт завершения задачи после мягкой остановки, затем закрывает приложение."""
+    while busy():
+        time.sleep(1)
+    _request_exit(restart)
+
+
+def _console_controls() -> None:
+    """Команды консоли: «0» + Enter — выход, «R» + Enter — перезапуск.
+
+    При идущей задаче первая команда просит остановку (обучение доучит
+    эпоху и сохранится) и ждёт; повторная — останавливает принудительно,
+    как второе нажатие кнопки «Завершить процесс».
+    """
+    waiting = False
+    for line in sys.stdin:
+        command = line.strip().lower()
+        if command == "0":
+            restart = False
+        elif command in ("r", "к"):  # «к» — та же клавиша в русской раскладке
+            restart = True
+        else:
+            if command:
+                print("Команды: 0 + Enter — выход, R + Enter — перезапуск.", flush=True)
+            continue
+        if busy() and not waiting:
+            waiting = True
+            status = request_stop()
+            after = "перезапустится" if restart else "закроется"
+            if status == "soft":
+                print(
+                    "[!] Остановка запрошена: "
+                    "обучение завершит текущую эпоху, сохранит чекпоинт и модель "
+                    f"последней эпохи, затем остановится, и приложение {after}. "
+                    "Повторите команду для принудительной остановки без сохранения.",
+                    flush=True,
+                )
+            elif status == "force":
+                print(
+                    f"[!] Задача остановлена принудительно. Приложение {after}.",
+                    flush=True,
+                )
+            else:
+                print("[!] Задача завершается, подождите.", flush=True)
+            threading.Thread(
+                target=_exit_when_job_done, args=(restart,), daemon=True
+            ).start()
+            continue
+        if busy():
+            # То же, что второе нажатие «Завершить процесс» в интерфейсе.
+            request_stop()
+            print("[!] Принудительная остановка без сохранения.", flush=True)
+        _request_exit(restart)
+
+
 if __name__ == "__main__":
     print(
         "Среда запуска: ",
@@ -218,8 +335,8 @@ if __name__ == "__main__":
 
     if _new_version:
         print(
-            f"[!] Доступна новая версия MistRVC: v{_new_version} "
-            f"(у вас v{__version__}). {REPO_URL}"
+            "[!] Данная версия MistRVC устарела! "
+            "Запустите update-and-run-MistRVC для обновления."
         )
 
     if uvr_ui is None:
@@ -235,15 +352,38 @@ if __name__ == "__main__":
     port = int(get_value_from_args("--port", DEFAULT_PORT))
     server = get_value_from_args("--server-name", DEFAULT_SERVER_NAME)
 
-    for _ in range(MAX_PORT_ATTEMPTS):
-        try:
-            launch_gradio(server, port)
-            break
-        except OSError:
-            print(
-                f"Не удалось запустить на порту {port}, повторите попытку на порту {port - 1}..."
-            )
-            port -= 1
-        except Exception as error:
-            print(f"Произошла ошибка при запуске Gradio: {error}")
-            break
+    # Команды консоли работают только в настоящем терминале: в Colab stdin —
+    # pipe, а процессом управляет ячейка ноутбука, не консоль.
+    if not RUN_FROM_JUPYTER_NOTEBOOKS and sys.stdin and sys.stdin.isatty():
+        print(
+            "Команды консоли: 0 + Enter — выход, R + Enter — перезапуск.\n"
+            "Во время задачи команда работает как кнопка «Завершить процесс»:\n"
+            "обучение доучит эпоху и сохранится; повторная — остановит сразу.\n"
+        )
+        threading.Thread(
+            target=_console_controls, daemon=True, name="mistrvc-console"
+        ).start()
+
+    try:
+        for _ in range(MAX_PORT_ATTEMPTS):
+            try:
+                launch_gradio(server, port)
+                break
+            except OSError:
+                print(
+                    f"Не удалось запустить на порту {port}, повторите попытку на порту {port - 1}..."
+                )
+                port -= 1
+            except Exception as error:
+                print(f"Произошла ошибка при запуске Gradio: {error}")
+                sys.exit(1)
+        else:
+            print("Не удалось найти свободный порт.")
+            sys.exit(1)
+    except KeyboardInterrupt:
+        pass  # «0»/«R» или Ctrl+C — сервер уже закрыт самим Gradio
+
+    if _restart_requested:
+        # Лаунчер увидит код 42 и запустит приложение заново.
+        print("[i] Перезапуск запрошен — закрываю приложение...")
+        sys.exit(RESTART_EXIT_CODE)

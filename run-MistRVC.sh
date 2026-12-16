@@ -1,13 +1,23 @@
 #!/bin/bash
-# Launch MistRVC (Linux/macOS). Requires ./run-MistRVC-installer.sh.
+# Launch MistRVC (Linux/macOS). Requires ./install-MistRVC.sh.
 set -euo pipefail
 
-# Не закрывать окно до нажатия Enter — при успехе и при любой ошибке.
+# Пауза только при ненулевом коде выхода: чистый выход по «0» закрывает окно
+# сразу, а при ошибке или Ctrl+C текст остаётся на экране до нажатия Enter.
 wait_for_key() {
     printf '\nPress Enter to close...'
     read -r </dev/tty 2>/dev/null || true
 }
-trap wait_for_key EXIT
+on_exit() {
+    code=$?
+    trap - EXIT
+    if [ "$code" -ne 0 ]; then
+        printf '\nThe application exited with code %s.\n' "$code"
+        wait_for_key
+    fi
+    exit "$code"
+}
+trap on_exit EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 
@@ -17,7 +27,7 @@ ENV_PYTHON="env/bin/python"
 
 if [ ! -x "$ENV_PYTHON" ]; then
     echo "Error: the Python environment was not found."
-    echo "Run './run-MistRVC-installer.sh' first."
+    echo "Run './install-MistRVC.sh' first."
     exit 1
 fi
 
@@ -45,4 +55,13 @@ running_interface() {
 }
 
 check_internet_connection
-running_interface "$@"
+
+# Код 42 — приложение попросило перезапуск (команда R в консоли).
+# «|| app_exit_code=$?» обязателен: при set -e ненулевой код иначе оборвал бы
+# скрипт до проверки, и вместо перезапуска была бы пауза с ошибкой.
+while :; do
+    app_exit_code=0
+    running_interface "$@" || app_exit_code=$?
+    [ "$app_exit_code" -eq 42 ] || break
+done
+exit "$app_exit_code"

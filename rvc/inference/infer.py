@@ -11,6 +11,7 @@ from rvc._library.algorithm.synthesizers import Synthesizer
 from rvc._library.audio import load_audio, save_audio
 from rvc._library.config import Config
 from rvc._library.embedders.fairseq import load_model
+from rvc.inference.cancel import ConversionCancelled, check, new_token
 from rvc.inference.pipeline import VC
 from rvc.inference.postprocess import cut_silence, noise_gate, restore_silence
 
@@ -270,7 +271,10 @@ def convert_one(
     volume_envelope=0.5,
     output_format="flac",
     speaker_id=0,
+    check_cancel=None,
 ):
+    if check_cancel is not None:
+        check_cancel()
     display_progress(0.4, "Загружаем аудио...", False)
     audio = load_audio(input_path, 16000)
 
@@ -306,6 +310,7 @@ def convert_one(
         index_rate=index_rate,
         volume_envelope=volume_envelope,
         protect=protect,
+        check_cancel=check_cancel,
     )
 
     # --- Возврат тишины ---
@@ -322,6 +327,10 @@ def convert_one(
     # Гейт постобработки: всё, что тише -60 dBFS, обнуляется перед записью,
     # поэтому пользователь скачивает уже очищенный файл (длина не меняется).
     audio_opt = noise_gate(audio_opt, pipe["tgt_sr"])
+
+    # Последняя точка: устаревший запрос не пишет файл на диск.
+    if check_cancel is not None:
+        check_cancel()
 
     display_progress(0.8, "[💫] Сохраняем результат...", True)
     save_audio(audio_opt, pipe["tgt_sr"], output_path, output_format)
@@ -350,6 +359,9 @@ def rvc_infer(
     if not input_path or not os.path.exists(input_path):
         raise FileNotFoundError(f"Файл '{input_path}' не найден!")
 
+    # Регистрация запроса: предыдущий становится устаревшим сразу, ещё до
+    # загрузки модели, и выйдет на ближайшей контрольной точке.
+    token = new_token()
     display_progress(0, "\n[⚙️] Запуск конвейера генерации...", True)
     # Пайплайн остаётся в памяти: следующий запуск этой же модели стартует сразу.
     pipe = get_pipeline(rvc_model)
@@ -375,8 +387,10 @@ def rvc_infer(
         volume_envelope=volume_envelope,
         output_format=output_format,
         speaker_id=speaker_id,
+        check_cancel=lambda: check(token),
     )
 
+    check(token)
     display_progress(1.0, f"[✅] Преобразование завершено — {output_path}", True)
     return gr.Audio(output_path, label=os.path.basename(output_path))
 
@@ -435,10 +449,13 @@ def rvc_batch_infer(
     )
     os.makedirs(target_dir, exist_ok=True)
 
+    token = new_token()
     print(f"\n[⚙️] Пакетная конвертация: {len(inputs)} файл(ов), модель '{rvc_model}'")
     pipe = get_pipeline(rvc_model)
     done, failed = [], []
     for num, input_path in enumerate(inputs, 1):
+        # Отмена между файлами: остаток пакета не запускается.
+        check(token)
         progress(
             num / len(inputs),
             desc=f"[{num}/{len(inputs)}] {os.path.basename(input_path)}",
@@ -466,11 +483,16 @@ def rvc_batch_infer(
                 volume_envelope=volume_envelope,
                 output_format=output_format,
                 speaker_id=speaker_id,
+                check_cancel=lambda: check(token),
             )
             done.append(output_path)
+        except ConversionCancelled:
+            # Не ошибка файла: устарел весь пакет — выходим, не продолжая список.
+            raise
         except Exception as error:
             failed.append(f"{os.path.basename(input_path)}: {error}")
 
+    check(token)
     lines = [f"Готово: {len(done)}/{len(inputs)}. Папка: {target_dir}"]
     lines.extend(f"✓ {os.path.basename(path)}" for path in done)
     lines.extend(f"✗ {item}" for item in failed)

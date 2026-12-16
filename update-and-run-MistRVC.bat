@@ -9,7 +9,7 @@ set "SELF=update-and-run-MistRVC.bat"
 
 if not exist "env\python.exe" (
     echo Error: the Python environment was not found.
-    echo Run 'run-MistRVC-installer.bat' first.
+    echo Run 'install-MistRVC.bat' first.
     pause
     exit /b 1
 )

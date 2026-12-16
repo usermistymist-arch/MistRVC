@@ -199,7 +199,14 @@ def _spawn(cmd: list) -> subprocess.Popen:
     _release_inference_cache()
     with _lock:
         stop_file = _stop_file
-    env = {**os.environ, "PYTHONUNBUFFERED": "1", "PYTHONIOENCODING": "utf-8"}
+    # MPLBACKEND — страховка для всего подпроцесса: даже если какая-то
+    # библиотека импортирует pyplot раньше visualization.py, TkAgg не выберется.
+    env = {
+        **os.environ,
+        "PYTHONUNBUFFERED": "1",
+        "PYTHONIOENCODING": "utf-8",
+        "MPLBACKEND": "Agg",
+    }
     # resource_tracker — отдельный интерпретатор: warnings.filterwarnings из
     # train.py до него не доходит. Глушим только его сообщение об осиротевших
     # семафорах — при принудительном убийстве воркеров оно неизбежно и безвредно.

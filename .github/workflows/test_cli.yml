@@ -50,7 +50,7 @@ jobs:
     - name: Install dependencies
       run: |
         pip install --no-cache-dir uv
-        # Версии зеркалят локальную установку (run-MistRVC-installer.bat/.sh) и code_linter.yml
+        # Версии зеркалят локальную установку (install-MistRVC.bat/.sh) и code_linter.yml
         uv pip install --no-cache-dir torch==2.11 torchaudio==2.11 torchcodec==0.11 --index-url https://download.pytorch.org/whl/cpu -q --system
         uv pip install --no-cache-dir -r requirements.txt -q --system
 

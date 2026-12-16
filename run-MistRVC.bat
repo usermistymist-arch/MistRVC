@@ -7,7 +7,7 @@ cd /d "%~dp0"
 
 if not exist "env\python.exe" (
     echo Error: the Python environment was not found.
-    echo Run 'run-MistRVC-installer.bat' first.
+    echo Run 'install-MistRVC.bat' first.
     pause
     exit /b 1
 )
@@ -16,8 +16,19 @@ set "PYTHON=env\python.exe"
 set "SCRIPT=app.py"
 
 call :check_internet_connection
+
+rem Код 42 — приложение попросило перезапуск (команда R в консоли).
+:restart_loop
 call :running_interface %*
-exit /b %errorlevel%
+set "APP_EXIT_CODE=!errorlevel!"
+if "!APP_EXIT_CODE!"=="42" goto :restart_loop
+if not "!APP_EXIT_CODE!"=="0" (
+    echo.
+    echo Error: the application failed to start ^(exit code !APP_EXIT_CODE!^).
+    echo.
+    pause
+)
+exit /b !APP_EXIT_CODE!
 
 :check_internet_connection
 echo Checking the internet connection...
@@ -41,7 +52,6 @@ echo ==== Starting MistRVC ====
 
 if not exist "%SCRIPT%" (
     echo Critical error: main script %SCRIPT% was not found.
-    pause
     exit /b 1
 )
 
@@ -53,11 +63,4 @@ if "%INTERNET_AVAILABLE%"=="0" (
     "%PYTHON%" "%SCRIPT%" %*
 )
 
-set "APP_EXIT_CODE=!errorlevel!"
-if not "!APP_EXIT_CODE!"=="0" (
-    echo.
-    echo Error: the application failed to start ^(exit code !APP_EXIT_CODE!^).
-)
-echo.
-pause
-exit /b !APP_EXIT_CODE!
+exit /b !errorlevel!

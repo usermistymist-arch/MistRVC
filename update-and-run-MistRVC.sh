@@ -1,6 +1,6 @@
 #!/bin/bash
 # Update MistRVC from GitHub, then launch it (Linux/macOS).
-# Requires ./run-MistRVC-installer.sh.
+# Requires ./install-MistRVC.sh.
 set -euo pipefail
 
 # Не закрывать окно до нажатия Enter — при успехе и при любой ошибке.
@@ -19,7 +19,7 @@ SELF="update-and-run-MistRVC.sh"
 
 if [ ! -x "$ENV_PYTHON" ]; then
     echo "Error: the Python environment was not found."
-    echo "Run './run-MistRVC-installer.sh' first."
+    echo "Run './install-MistRVC.sh' first."
     exit 1
 fi
 

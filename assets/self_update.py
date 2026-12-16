@@ -160,6 +160,19 @@ def _safe_target(path):
     return target
 
 
+def _ensure_crlf(path):
+    """Конвертирует LF в CRLF для .bat файлов: cmd.exe требует именно их."""
+    if not str(path).lower().endswith(".bat"):
+        return
+    try:
+        data = path.read_bytes()
+    except OSError:
+        return
+    normalized = data.replace(b"\r\n", b"\n").replace(b"\n", b"\r\n")
+    if normalized != data:
+        path.write_bytes(normalized)
+
+
 def _download(sha, path, dest):
     """Скачивает один файл в staging; при ошибке бросает исключение."""
     response = requests.get(
@@ -173,6 +186,7 @@ def _download(sha, path, dest):
     with open(dest, "wb") as handle:
         for chunk in response.iter_content(256 * 1024):
             handle.write(chunk)
+    _ensure_crlf(dest)
 
 
 def apply_updates(sha, updates, removals, protected=()):

@@ -13,13 +13,13 @@ import tempfile
 from urllib.parse import urlsplit
 
 import gradio as gr
-import requests
 
 from assets.env_paths import require_training_logs_dir, training_logs_dir
 from assets.model_installer import (
     PRETRAINS_DIR,
     download_with_progress,
     ensure_pretrains,
+    is_valid_checkpoint,
 )
 from assets.pretrains import NO_PRETRAIN, default_pretrain, pretrain_choices
 from gradio_ui.common import resolve_path
@@ -60,6 +60,13 @@ INDEX_INFO = (
     "Faiss — точнее, но индекс растёт вместе с датасетом. "
     "KMeans — индекс не больше ≈30.1 МБ, тембр чуть грубее."
 )
+SAVE_PRECISION_CHOICES = [
+    ("float16 (все эпохи)", "half"),
+    ("float16, кроме финальной", "half_final"),
+    ("float32 (все эпохи)", "full"),
+]
+SAVE_PRECISION_CODES = tuple(code for _, code in SAVE_PRECISION_CHOICES)
+DEFAULT_SAVE_PRECISION = "half_final"
 AUDIO_EXTENSIONS = (
     ".wav",
     ".mp3",
@@ -95,7 +102,7 @@ TRAIN_PARAM_ORDER = (
     "pretrain_g",
     "pretrain_d",
     "save_to_zip",
-    "save_half",
+    "save_precision",
     "d_lr_multiplier",
     "d_grad_max_norm",
     "d_label_smoothing",
@@ -118,7 +125,7 @@ LAST_RUN_CASTS = {
     "save_every_epoch": int,
     "batch_size": int,
     "save_to_zip": bool,
-    "save_half": bool,
+    "save_precision": str,
     "d_lr_multiplier": float,
     "d_grad_max_norm": float,
     "d_label_smoothing": float,
@@ -258,15 +265,19 @@ def _extract_features(model_name, sample_rate, f0_method, include_mutes):
 def _train_index(model_name, index_method):
     model_name = _require_name(model_name)
     _require_logs_dir()
-    features = os.path.join(_exp_dir(model_name), "data", "features")
+    exp_dir = _exp_dir(model_name)
+    features = os.path.join(exp_dir, "data", "features")
     if not os.path.isdir(features) or not os.listdir(features):
         raise gr.Error("Нет признаков — сначала извлеките их.")
+    method = str(index_method or "Auto")
+    # Запоминаем выбранный метод, чтобы подставить его при следующем открытии модели.
+    update_meta(exp_dir, index_method=method)
     yield from run_job(
         f"Индекс «{model_name}»",
         command(
             "rvc.training.preprocess.extract_index",
-            _exp_dir(model_name),
-            str(index_method or "Auto"),
+            exp_dir,
+            method,
         ),
     )
 
@@ -386,6 +397,34 @@ def _probe_state(model_name):
     )
 
 
+def _index_method_state(model_name):
+    """Подставляет запомненный метод построения индекса из data/meta.json."""
+    name = (model_name or "").strip()
+    if not name:
+        return gr.update()
+    saved = read_meta(_exp_dir(name)).get("index_method")
+    if saved in INDEX_METHODS:
+        return gr.update(value=saved)
+    return gr.update()
+
+
+def _migrate_precision(exp_dir: str, meta: dict) -> dict:
+    """Переводит старый булев save_half в save_precision прямо в meta.json.
+
+    True → все эпохи float16, False → все float32. Ключ save_half удаляется,
+    чтобы не оставался в файле навсегда; повторный вызов уже ничего не пишет.
+    """
+    last_run = meta.get("last_run") or {}
+    if "save_half" not in last_run:
+        return last_run
+    migrated = dict(last_run)
+    old = migrated.pop("save_half")
+    if migrated.get("save_precision") not in SAVE_PRECISION_CODES:
+        migrated["save_precision"] = "half" if old else "full"
+    update_meta(exp_dir, last_run=migrated)
+    return migrated
+
+
 def _load_training_params(model_name: str) -> dict:
     """Читает параметры последнего запуска обучения из data/meta.json.
 
@@ -423,10 +462,14 @@ def _load_training_params(model_name: str) -> dict:
         except (TypeError, ValueError):
             pass
 
-    last_run = meta.get("last_run") or {}
+    last_run = _migrate_precision(exp_dir, meta)
     for key in LAST_RUN_KEYS:
         if key in last_run:
             params[key] = last_run[key]
+
+    # Мусор в файле не должен ломать дропдаун: оставляем текущий выбор.
+    if params.get("save_precision") not in SAVE_PRECISION_CODES:
+        params.pop("save_precision", None)
 
     return params
 
@@ -534,13 +577,18 @@ def _prepare_manual_pretrain(kind: str, value: str):
     """
     if value.startswith(("http://", "https://")):
         local_path = _url_pretrain_path(kind, value)
+        if os.path.isfile(local_path) and not is_valid_checkpoint(local_path):
+            yield f"[!] {os.path.basename(local_path)} повреждён — скачиваю заново…"
+            os.remove(local_path)
         if os.path.isfile(local_path):
             yield f"{os.path.basename(local_path)} уже скачан"
             return local_path
         yield f"Скачиваю претрейн {kind}…"
         try:
             yield from download_with_progress(value, local_path)
-        except (requests.RequestException, ValueError) as error:
+        except (ValueError, OSError) as error:
+            # OSError покрывает и requests.RequestException, и брак файла
+            # (обрыв закачки / нечитаемый чекпоинт) из download_with_progress.
             raise gr.Error(f"Не удалось скачать претрейн {kind}: {error}") from error
         return local_path
     if not os.path.isfile(value):
@@ -630,7 +678,9 @@ def _train_model(model_name, *values):
     pretrain_g = params["pretrain_g"]
     pretrain_d = params["pretrain_d"]
     save_to_zip = params["save_to_zip"]
-    save_half = params["save_half"]
+    save_precision = params["save_precision"]
+    if save_precision not in SAVE_PRECISION_CODES:
+        save_precision = DEFAULT_SAVE_PRECISION
     d_lr_multiplier = params["d_lr_multiplier"]
     d_grad_max_norm = params["d_grad_max_norm"]
     d_label_smoothing = params["d_label_smoothing"]
@@ -687,8 +737,8 @@ def _train_model(model_name, *values):
         DEFAULT_GPUS,
         "--save_to_zip",
         "true" if save_to_zip else "false",
-        "--save_half",
-        "true" if save_half else "false",
+        "--save_precision",
+        str(save_precision),
         "--d_lr_multiplier",
         float(d_lr_multiplier),
         "--d_grad_max_norm",
@@ -813,12 +863,12 @@ def training_tab():
                 "архив «имя_модели.zip»: веса последней сохранённой эпохи, индекс "
                 "и speakers.txt. Готовый пакет для загрузки во вкладке «Модели».",
             )
-            save_half = gr.Checkbox(
-                True,
-                label="Половинная точность моделей",
-                info="Сохранять веса в float16: размер файла модели уменьшается вдвое "
-                "(≈109,7 МБ → ≈54,9 МБ). Само обучение всегда идёт в float32 - "
-                "влияет только на размер сохраняемых весов.",
+            save_precision = gr.Dropdown(
+                SAVE_PRECISION_CHOICES,
+                value=DEFAULT_SAVE_PRECISION,
+                label="Точность моделей",
+                info="float16 - половинная точность (размер .pth файлов уменьшается с ≈109,7 МБ до ≈54,9 МБ). "
+                "Само обучение всегда идёт в float32 - влияет только на размер сохраняемых весов.",
             )
         with gr.Accordion("Стабилизация обучения", open=False):
             gr.Markdown(
@@ -923,7 +973,7 @@ def training_tab():
         "pretrain_g": pretrain_g,
         "pretrain_d": pretrain_d,
         "save_to_zip": save_to_zip,
-        "save_half": save_half,
+        "save_precision": save_precision,
         "d_lr_multiplier": d_lr_multiplier,
         "d_grad_max_norm": d_grad_max_norm,
         "d_label_smoothing": d_label_smoothing,
@@ -952,6 +1002,10 @@ def training_tab():
     # 4. Блокировка проверочного набора
     model_name.change(
         _probe_state, inputs=model_name, outputs=[probe, probe_size], api_name=False
+    )
+    # 5. Подстановка запомненного метода построения индекса
+    model_name.change(
+        _index_method_state, inputs=model_name, outputs=index_method, api_name=False
     )
     # Список претрейнов зависит от частоты.
     sample_rate.change(
