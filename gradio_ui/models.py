@@ -15,13 +15,35 @@ from gradio_ui.common import (
 def _download_from_url(url, dir_name, progress=gr.Progress()):
     from rvc.inference.modules.model_manager import download_from_url
 
+    url = (url or "").strip()
+    dir_name = (dir_name or "").strip()
+    if not url:
+        raise gr.Error("Вставьте ссылку на ZIP-архив.")
+    if not dir_name:
+        raise gr.Error("Укажите имя модели.")
     return download_from_url(url, dir_name, progress=progress)
 
 
 def _upload_zip(zip_file, dir_name, progress=gr.Progress()):
     from rvc.inference.modules.model_manager import upload_zip_file
 
+    dir_name = (dir_name or "").strip()
+    if zip_file is None:
+        raise gr.Error("Прикрепите ZIP-файл.")
+    if not dir_name:
+        raise gr.Error("Укажите имя модели.")
     return upload_zip_file(zip_file, dir_name, progress=progress)
+
+
+def _autofill_name(file_obj, current_name):
+    """Подставляет имя файла без расширения, если поле имени пустое."""
+    if (current_name or "").strip():
+        return gr.update()
+    path = resolve_path(file_obj)
+    if not path:
+        return gr.update()
+    stem = os.path.splitext(os.path.basename(path))[0].strip()
+    return stem or gr.update()
 
 
 def _upload_files_with_paths(
@@ -152,6 +174,30 @@ def models_tab(offline: bool):
     zip_btn.click(_upload_zip, inputs=[zip_file, zip_name], outputs=message).then(
         refresh_models,
         outputs=model_dropdowns(),
+        api_name=False,
+    )
+    zip_file.upload(
+        _autofill_name,
+        inputs=[zip_file, zip_name],
+        outputs=zip_name,
+        api_name=False,
+    )
+    pth_file.upload(
+        _autofill_name,
+        inputs=[pth_file, files_name],
+        outputs=files_name,
+        api_name=False,
+    )
+    pth_path.blur(
+        _autofill_name,
+        inputs=[pth_path, files_name],
+        outputs=files_name,
+        api_name=False,
+    )
+    pth_path.submit(
+        _autofill_name,
+        inputs=[pth_path, files_name],
+        outputs=files_name,
         api_name=False,
     )
 

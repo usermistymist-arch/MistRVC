@@ -14,10 +14,9 @@ import json
 import os
 import re
 
-MODES = ("off", "fixed", "holdout")
+MODES = ("fixed", "holdout")
 # Имена для журнала; в CLI и meta.json остаются коды режимов.
 MODE_NAMES = {
-    "off": "Случайный",
     "fixed": "Обучающие данные",
     "holdout": "Исключённые данные",
 }
@@ -196,17 +195,6 @@ def setup_probe(exp_dir, mode="fixed", size=0, batch_size=16):
     """
     data_dir = os.path.join(exp_dir, "data")
     filelist = os.path.join(data_dir, "filelist.txt")
-    if mode == "off":
-        locked = locked_probe(exp_dir)
-        if locked is None or locked[0] != "holdout":
-            return filelist, None, MODE_NAMES["off"]
-        # Изъятые сегменты нельзя вернуть в обучение посреди пути
-        print(
-            f"Проверочный набор зафиксирован как «{MODE_NAMES['holdout']}» — "
-            f"запрос «{MODE_NAMES['off']}» проигнорирован.",
-            flush=True,
-        )
-        mode = "holdout"
     if mode not in MODES:
         raise ValueError(f"Неизвестный режим зонда: {mode}")
 
@@ -214,7 +202,7 @@ def setup_probe(exp_dir, mode="fixed", size=0, batch_size=16):
         lines = [line.strip() for line in file if line.strip()]
     candidates = [line for line in lines if not _is_mute(line)]
     if not candidates:
-        return filelist, None, "случайный (нет сегментов)"
+        return filelist, None, "не собран (нет сегментов)"
 
     digest = _digest(lines)
     probe_path = _meta_path(exp_dir)
@@ -226,7 +214,7 @@ def setup_probe(exp_dir, mode="fixed", size=0, batch_size=16):
         except (OSError, ValueError):
             saved = None
 
-    if saved and saved.get("filelist") == digest:
+    if saved and saved.get("filelist") == digest and saved.get("mode") in MODES:
         if saved.get("mode") != mode:
             was = MODE_NAMES.get(saved["mode"], saved["mode"])
             asked = MODE_NAMES.get(mode, mode)
@@ -246,7 +234,7 @@ def setup_probe(exp_dir, mode="fixed", size=0, batch_size=16):
                 flush=True,
             )
     else:
-        if saved:
+        if saved and saved.get("filelist"):
             print("• filelist.txt изменился — зонд пересобран.", flush=True)
         want = max(0, int(size)) or max(
             _MIN_PROBE, min(_MAX_PROBE, round(_SHARE * len(candidates)))

@@ -92,6 +92,14 @@ def _convert(
 ):
     from rvc.inference.infer import rvc_infer
 
+    if not rvc_model:
+        raise gr.Error("Выберите модель.")
+    input_path = (input_path or "").strip()
+    if not input_path:
+        raise gr.Error("Загрузите аудио или укажите путь к файлу.")
+    if not os.path.isfile(input_path):
+        raise gr.Error(f"Файл не найден: {input_path}")
+
     filename_template = _normalized_template(name_template)
     speaker_id_int, speaker_name = _resolve_speaker(rvc_model, speaker_id)
 
@@ -131,7 +139,17 @@ def _convert_batch(
     name_template,
     progress=gr.Progress(track_tqdm=True),
 ):
-    from rvc.inference.infer import rvc_batch_infer
+    from rvc.inference.infer import collect_batch_inputs, rvc_batch_infer
+
+    if not rvc_model:
+        raise gr.Error("Выберите модель.")
+    folder = (dir_input or "").strip()
+    if not folder and not files:
+        raise gr.Error("Укажите папку с аудио или прикрепите файлы.")
+    if folder and not os.path.isdir(folder):
+        raise gr.Error(f"Папка не найдена: {folder}")
+    if not collect_batch_inputs(folder, files):
+        raise gr.Error("Нет аудиофайлов: укажите папку или прикрепите файлы.")
 
     filename_template = _normalized_template(name_template)
     speaker_id_int, speaker_name = _resolve_speaker(rvc_model, speaker_id)

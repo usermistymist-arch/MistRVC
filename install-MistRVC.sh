@@ -84,9 +84,11 @@ create_conda_env() {
     local force_flag="${1:-}"
     echo "Creating Python environment (Python=$PYTHON_VERSION) at $ENV_DIR..."
     if [ -n "$force_flag" ]; then
-        "$CONDA_EXE" create --yes --force --prefix "$ENV_DIR" "python=$PYTHON_VERSION"
+        CONDA_NUMBER_CHANNEL_NOTICES=0 PYTHONWARNINGS="ignore:Unverified HTTPS request" \
+            "$CONDA_EXE" create --yes --force --prefix "$ENV_DIR" "python=$PYTHON_VERSION"
     else
-        "$CONDA_EXE" create --yes --prefix "$ENV_DIR" "python=$PYTHON_VERSION"
+        CONDA_NUMBER_CHANNEL_NOTICES=0 PYTHONWARNINGS="ignore:Unverified HTTPS request" \
+            "$CONDA_EXE" create --yes --prefix "$ENV_DIR" "python=$PYTHON_VERSION"
     fi
 }
 
@@ -94,22 +96,22 @@ install_dependencies() {
     echo "Installing dependencies. This may take a while..."
     local env_python="$ENV_DIR/bin/python"
 
-    "$env_python" -m pip install --upgrade pip "setuptools<82"
+    "$env_python" -m pip install --no-warn-script-location --upgrade pip "setuptools<82"
 
     if [ "$TORCH_DEVICE" = "cuda" ]; then
         echo "Installing PyTorch (CUDA, cu128)..."
-        "$env_python" -m pip install torch==2.11 torchaudio==2.11 torchvision==0.26 torchcodec==0.11 \
+        "$env_python" -m pip install --no-warn-script-location torch==2.11 torchaudio==2.11 torchvision==0.26 torchcodec==0.11 \
             --index-url https://download.pytorch.org/whl/cu128
     elif [ "$OS_NAME" = "Linux" ]; then
         echo "Installing PyTorch (CPU)..."
-        "$env_python" -m pip install torch==2.11 torchaudio==2.11 torchvision==0.26 torchcodec==0.11 \
+        "$env_python" -m pip install --no-warn-script-location torch==2.11 torchaudio==2.11 torchvision==0.26 torchcodec==0.11 \
             --index-url https://download.pytorch.org/whl/cpu
     else
         echo "Installing PyTorch (CPU/MPS)..."
-        "$env_python" -m pip install torch==2.11 torchaudio==2.11 torchvision==0.26 torchcodec==0.11 --index-url https://download.pytorch.org/whl/cpu
+        "$env_python" -m pip install --no-warn-script-location torch==2.11 torchaudio==2.11 torchvision==0.26 torchcodec==0.11 --index-url https://download.pytorch.org/whl/cpu
     fi
 
-    "$env_python" -m pip install -r "$PRINCIPAL/requirements.txt" -c "$PRINCIPAL/constraints.txt"
+    "$env_python" -m pip install --no-warn-script-location -r "$PRINCIPAL/requirements.txt" -c "$PRINCIPAL/constraints.txt"
     echo "Dependencies installed."
     echo
 }
@@ -162,7 +164,11 @@ verify_installation() {
 
 install_miniconda
 
-if [ -x "$ENV_DIR/bin/python" ] && "$ENV_DIR/bin/python" --version 2>&1 | grep -q "Python $PYTHON_VERSION"; then
+ENV_PY=""
+if [ -x "$ENV_DIR/bin/python" ]; then
+    ENV_PY="$("$ENV_DIR/bin/python" -c "import sys;sys.stdout.write(f'{sys.version_info[0]}.{sys.version_info[1]}')" 2>/dev/null || true)"
+fi
+if [ "$ENV_PY" = "$PYTHON_VERSION" ]; then
     echo "The Python $PYTHON_VERSION environment at $ENV_DIR already exists. Skipping creation."
     echo
 else

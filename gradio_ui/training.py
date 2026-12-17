@@ -21,6 +21,7 @@ from assets.model_installer import (
     ensure_pretrains,
     is_valid_checkpoint,
 )
+from assets.natural_sort import natural_key
 from assets.pretrains import NO_PRETRAIN, default_pretrain, pretrain_choices
 from gradio_ui.common import resolve_path
 from gradio_ui.jobs import command, request_stop, run_job
@@ -31,14 +32,11 @@ DEFAULT_GPUS = "0"
 DEFAULT_SEED = 1032003
 DEFAULT_PROBE = "fixed"
 PROBE_CHOICES = [
-    ("Случайный", "off"),
     ("Обучающие данные", "fixed"),
     ("Исключённые данные", "holdout"),
 ]
 PROBE_INFO = (
     "Сегменты датасета, по которым каждую эпоху замеряется качество. "
-    "Случайный: использует случайные сегменты каждую проверку, включая mute-файлы. "
-    "Нестабильные графики, датасет не уменьшается. "
     "Обучающие данные: постоянный набор из данных для обучения, без mute-файлов. "
     "Стабильные графики, датасет не уменьшается. "
     "Исключённые данные: постоянный набор, исключённый из данных для обучения, "
@@ -777,8 +775,43 @@ def _train_model(model_name, *values):
     )
 
 
+def _trained_models() -> list[str]:
+    """Имена экспериментов с checkpoint.pth — есть что продолжать обучать."""
+    root = training_logs_dir()
+    try:
+        names = os.listdir(root)
+    except OSError:
+        return []
+    return sorted(
+        (
+            name
+            for name in names
+            if os.path.isfile(os.path.join(root, name, "checkpoint.pth"))
+        ),
+        key=natural_key,
+    )
+
+
+def refresh_trained_models():
+    """Обновляет список существующих моделей при открытии вкладки «Обучение»."""
+    return gr.update(choices=_trained_models(), interactive=True)
+
+
+def _pick_model(evt: gr.SelectData):
+    """Выбор из списка: подставляет имя в текстовое поле."""
+    return evt.value
+
+
 def training_tab():
-    model_name = gr.Textbox(label="Имя модели", placeholder="MyVoice")
+    with gr.Row():
+        model_name = gr.Textbox(label="Имя модели", placeholder="MyVoice", scale=2)
+        model_pick = gr.Dropdown(
+            choices=_trained_models(),
+            value=None,
+            label="Продолжить обучение",
+            interactive=True,
+            scale=1,
+        )
 
     with (
         gr.Accordion("Подготовка данных", open=True) as data_accordion,
@@ -1007,6 +1040,10 @@ def training_tab():
     model_name.change(
         _index_method_state, inputs=model_name, outputs=index_method, api_name=False
     )
+    # Выбор из списка подставляет имя; дальше работают обработчики model_name.change
+    model_pick.select(_pick_model, outputs=model_name, api_name=False)
+    # Ручная правка имени сбрасывает выбор (.input — только ввод пользователя)
+    model_name.input(lambda: gr.update(value=None), outputs=model_pick, api_name=False)
     # Список претрейнов зависит от частоты.
     sample_rate.change(
         _refresh_pretrains,
@@ -1055,4 +1092,4 @@ def training_tab():
     )
     stop_btn.click(request_stop, outputs=stop_status, queue=False, api_name=False)
 
-    return log
+    return log, model_pick

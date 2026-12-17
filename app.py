@@ -33,6 +33,20 @@ if sys.platform == "win32":
 
 import gradio as gr
 
+# Gradio печатает полный трейсбек даже для gr.Error — ожидаемых ошибок с
+# понятным сообщением. Глушим только их: неожиданные исключения по-прежнему
+# печатаются целиком, это важная диагностика.
+_orig_print_exc = traceback.print_exc
+
+
+def _quiet_print_exc(*args, **kwargs):
+    if isinstance(sys.exc_info()[1], gr.Error):
+        return
+    return _orig_print_exc(*args, **kwargs)
+
+
+traceback.print_exc = _quiet_print_exc
+
 from assets.model_installer import check_and_install_models
 from assets.notebook_check import colab_check, kaggle_check
 from assets.paths import UVR_MODELS_DIR, UVR_OUTPUT_DIR
@@ -43,7 +57,7 @@ from gradio_ui.common import model_dropdowns, refresh_models
 from gradio_ui.inference import conversion_tab
 from gradio_ui.jobs import busy, request_stop, watch_job
 from gradio_ui.tools import tools_tab
-from gradio_ui.training import training_tab
+from gradio_ui.training import refresh_trained_models, training_tab
 
 # Constants
 DEFAULT_SERVER_NAME = "127.0.0.1"
@@ -124,22 +138,17 @@ SCROLL_TOP_JS = """() => {
 RUN_FROM_JUPYTER_NOTEBOOKS = colab_check() or kaggle_check()
 
 
-def check_uvr() -> tuple[str, str, str, Any]:
-    """Проверяет, доступен ли встроенный PolUVR (разделение аудио)."""
+def check_uvr() -> Any:
+    """Возвращает uvr_tab, если PolUVR доступен, иначе None (вкладка скрывается)."""
     try:
         from gradio_ui.uvr import uvr_tab
 
-        return "PolUVR", "", "", uvr_tab
+        return uvr_tab
     except Exception:
-        return (
-            "PolUVR (!)",
-            "PolUVR недоступен: не установлен PolUVR или его зависимости.",
-            traceback.format_exc(),
-            None,
-        )
+        return None
 
 
-uvr_title, uvr_message, uvr_error, uvr_ui = check_uvr()
+uvr_ui = check_uvr()
 
 
 def is_offline_mode() -> bool:
@@ -192,17 +201,15 @@ with gr.Blocks(
     # Обучение только при наличии CUDA
     training_log = None
     if torch.cuda.is_available():
-        with gr.Tab("Обучение"):
-            training_log = training_tab()
+        with gr.Tab("Обучение") as training_tab_ui:
+            training_log, training_model_pick = training_tab()
+        training_tab_ui.select(
+            refresh_trained_models, outputs=training_model_pick, api_name=False
+        )
 
-    with gr.Tab(uvr_title):
-        if uvr_ui is not None:
+    if uvr_ui is not None:
+        with gr.Tab("PolUVR"):
             uvr_ui(UVR_MODELS_DIR, UVR_OUTPUT_DIR)
-        else:
-            gr.HTML(f"<center><h2>{uvr_message}</h2></center>")
-            gr.Code(
-                value=uvr_error, language="python", interactive=False, show_label=False
-            )
 
     with gr.Tab("Инструменты"):
         tools_tab()
@@ -340,7 +347,7 @@ if __name__ == "__main__":
         )
 
     if uvr_ui is None:
-        print("[!] PolUVR: импорт не удался, вкладка PolUVR будет отключена!")
+        print("[!] PolUVR: импорт не удался, вкладка PolUVR скрыта.")
 
     print("Запуск интерфейса MistRVC. Подождите...")
     if is_offline_mode():
@@ -355,11 +362,13 @@ if __name__ == "__main__":
     # Команды консоли работают только в настоящем терминале: в Colab stdin —
     # pipe, а процессом управляет ячейка ноутбука, не консоль.
     if not RUN_FROM_JUPYTER_NOTEBOOKS and sys.stdin and sys.stdin.isatty():
+        print("=" * 66)
         print(
             "Команды консоли: 0 + Enter — выход, R + Enter — перезапуск.\n"
-            "Во время задачи команда работает как кнопка «Завершить процесс»:\n"
-            "обучение доучит эпоху и сохранится; повторная — остановит сразу.\n"
+            "Во время обучения команда работает как кнопка «Завершить процесс»:\n"
+            "обучение доучит эпоху и сохранится; повторная — остановит сразу."
         )
+        print("=" * 66)
         threading.Thread(
             target=_console_controls, daemon=True, name="mistrvc-console"
         ).start()

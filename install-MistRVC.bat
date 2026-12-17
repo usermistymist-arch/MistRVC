@@ -57,8 +57,11 @@ exit /b 0
 :create_conda_env
 cls
 set "FORCE_CREATE="
+set "ENV_PY="
 if not exist "%ENV_DIR%\python.exe" goto :create_conda_env_new
-for /f %%v in ('"%ENV_DIR%\python.exe" -c "import sys;print(f'{sys.version_info[0]}.{sys.version_info[1]}')"') do set "ENV_PY=%%v"
+"%ENV_DIR%\python.exe" -c "import sys;sys.stdout.write(f'{sys.version_info[0]}.{sys.version_info[1]}')" > "%TEMP%\mistrvc_pyver.txt" 2>nul
+set /p ENV_PY=<"%TEMP%\mistrvc_pyver.txt"
+del "%TEMP%\mistrvc_pyver.txt" 2>nul
 if "!ENV_PY!"=="%PYTHON_VERSION%" (
     echo A Python %PYTHON_VERSION% environment already exists. Skipping.
     echo.
@@ -71,8 +74,12 @@ set "FORCE_CREATE=--force"
 :create_conda_env_new
 if exist "%ENV_DIR%" set "FORCE_CREATE=--force"
 echo Creating Python environment (Python %PYTHON_VERSION%)...
-call "%MINICONDA_DIR%\_conda.exe" create --no-shortcuts -y -k --prefix "%ENV_DIR%" python=%PYTHON_VERSION% !FORCE_CREATE!
+set "CONDA_NUMBER_CHANNEL_NOTICES=0"
+set "PYTHONWARNINGS=ignore:Unverified HTTPS request"
+call "%MINICONDA_DIR%\_conda.exe" create --no-shortcuts -y --prefix "%ENV_DIR%" python=%PYTHON_VERSION% !FORCE_CREATE!
 if errorlevel 1 exit /b 1
+set "PYTHONWARNINGS="
+set "CONDA_NUMBER_CHANNEL_NOTICES="
 echo Environment created.
 echo.
 exit /b 0
@@ -88,22 +95,22 @@ if not "!NVIDIA_GPUS!"=="0" set "TORCH_BACKEND=cu128"
 
 echo  PyTorch: %TORCH_BACKEND%
 
-"%ENV_DIR%\python.exe" -m pip install --upgrade pip "setuptools<82"
+"%ENV_DIR%\python.exe" -m pip install --no-warn-script-location --upgrade pip "setuptools<82"
 if errorlevel 1 exit /b 1
 
 if /i "%TORCH_BACKEND%"=="cpu" (
     echo Installing PyTorch ^(CPU^)...
-        "%ENV_DIR%\python.exe" -m pip install torch==2.11 torchaudio==2.11 torchvision==0.26 --index-url https://download.pytorch.org/whl/cpu
+        "%ENV_DIR%\python.exe" -m pip install --no-warn-script-location torch==2.11 torchaudio==2.11 torchvision==0.26 --index-url https://download.pytorch.org/whl/cpu
 ) else (
     echo Installing PyTorch ^(CUDA^)...
-        "%ENV_DIR%\python.exe" -m pip install torch==2.11 torchaudio==2.11 torchvision==0.26 --index-url https://download.pytorch.org/whl/cu128
+        "%ENV_DIR%\python.exe" -m pip install --no-warn-script-location torch==2.11 torchaudio==2.11 torchvision==0.26 --index-url https://download.pytorch.org/whl/cu128
 )
 if errorlevel 1 exit /b 1
 
-"%ENV_DIR%\python.exe" -m pip install torchcodec==0.11 --index-url https://download.pytorch.org/whl/cpu
+"%ENV_DIR%\python.exe" -m pip install --no-warn-script-location torchcodec==0.11 --index-url https://download.pytorch.org/whl/cpu
 if errorlevel 1 exit /b 1
 
-"%ENV_DIR%\python.exe" -m pip install -r "%PRINCIPAL%\requirements.txt" -c "%PRINCIPAL%\constraints.txt"
+"%ENV_DIR%\python.exe" -m pip install --no-warn-script-location -r "%PRINCIPAL%\requirements.txt" -c "%PRINCIPAL%\constraints.txt"
 if errorlevel 1 exit /b 1
 
 echo Dependencies installed.

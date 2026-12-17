@@ -85,8 +85,6 @@ from rvc.training.utils.train_utils import (
 )
 from rvc.training.visualization import (
     f0_cents_errors,
-    f0_error_cents,
-    mel_spectrogram_similarity,
     plot_spectrogram_to_numpy,
 )
 
@@ -152,7 +150,7 @@ def get_hparams():
     parser.add_argument("--seed", type=int, default=None)
     parser.add_argument("--deterministic", action="store_true")
     parser.add_argument(
-        "--probe", type=str, choices=["off", "fixed", "holdout"], default="fixed"
+        "--probe", type=str, choices=["fixed", "holdout"], default="fixed"
     )
     parser.add_argument("--probe_size", type=int, default=0)
     args = parser.parse_args()
@@ -785,11 +783,9 @@ def train_and_evaluate(
     net_g.train()
     net_d.train()
 
-    last_batch = None
     disc_names = _DISC_NAMES
 
     progress = tqdm(
-        train_loader,
         total=len(train_loader),
         desc=f"{hps.model_name} ▸ Эпоха {epoch}/{hps.total_epoch}",
         unit="батч",
@@ -799,7 +795,7 @@ def train_and_evaluate(
         file=sys.stdout,
     )
     epoch_start = ttime()
-    for _, info in enumerate(progress):
+    for _, info in enumerate(train_loader):
         if device.type == "cuda":
             info = [tensor.cuda(device_id, non_blocking=True) for tensor in info]
         else:
@@ -915,14 +911,11 @@ def train_and_evaluate(
             progress.set_postfix(
                 **{
                     "loss/g/total": f"{loss_gen_all.item():.3f}",
-                    "loss/g/mel": f"{loss_mel.item():.3f}",
+                    "eval/probe_mel_sim": "⏳",
                 },
                 refresh=False,
             )
-
-        # Сохраняем данные последнего батча для визуализации и F0-метрики
-        if rank == 0:
-            last_batch = (spec, ids_slice, y_hat, pitchf)
+            progress.update(1)
 
         global_step += 1
 
@@ -950,59 +943,17 @@ def train_and_evaluate(
             scalar_dict["time/probe_sec"] = ttime() - probe_start
             scalar_dict.update(probe_scalars)
             image_dict.update(probe_images)
-        elif last_batch is not None:
-            # Режим «Случайный»: набора нет, замеряем последний батч эпохи.
-            # Метрики шумные (в батч попадают мьюты), но иначе в этом режиме
-            # не будет вообще никакой оценки качества.
-            with torch.no_grad():
-                spec, ids_slice, y_hat, pitchf = last_batch
-                mel = spec_to_mel_torch(
-                    spec,
-                    hps.data.filter_length,
-                    hps.data.n_mel_channels,
-                    hps.data.sample_rate,
-                    hps.data.mel_fmin,
-                    hps.data.mel_fmax,
-                )
-                segment_frames = hps.train.segment_size // hps.data.hop_length
-                y_mel = slice_segments(mel, ids_slice, segment_frames, dim=3)
-                y_hat_mel = mel_spectrogram_torch(
-                    y_hat.float().squeeze(1),
-                    hps.data.filter_length,
-                    hps.data.n_mel_channels,
-                    hps.data.sample_rate,
-                    hps.data.hop_length,
-                    hps.data.win_length,
-                    hps.data.mel_fmin,
-                    hps.data.mel_fmax,
-                )
-                scalar_dict["eval/mel_sim"] = mel_spectrogram_similarity(
-                    y_hat_mel, y_mel
-                )
-                f0_mean, f0_median, f0_frames = f0_error_cents(
-                    y_hat,
-                    pitchf,
-                    ids_slice,
-                    hps.data.sample_rate,
-                    hps.data.hop_length,
-                    segment_frames,
-                )
-            # Нет voiced-кадров — метрика не посчиталась: пишем пропуск, а не 2400
-            if f0_mean is not None:
-                scalar_dict["eval/f0_error_cents"] = f0_mean
-                scalar_dict["eval/f0_error_median"] = f0_median
-                scalar_dict["eval/f0_frames"] = f0_frames
-            mel_axes = dict(
-                sample_rate=hps.data.sample_rate,
-                hop_length=hps.data.hop_length,
-                mel_fmin=hps.data.mel_fmin,
-                mel_fmax=hps.data.mel_fmax,
-            )
-            image_dict["mel/slice/real"] = plot_spectrogram_to_numpy(
-                y_mel[0].data.cpu().numpy(), **mel_axes
-            )
-            image_dict["mel/slice/fake"] = plot_spectrogram_to_numpy(
-                y_hat_mel[0].data.cpu().numpy(), **mel_axes
+        # Итог эпохи в postfix: те же значения, что записаны в метрики
+        probe_sim = scalar_dict.get("eval/probe_mel_sim")
+        total_avg = avg.get("loss/g/total")
+        if total_avg is not None:
+            sim_note = f"{probe_sim:.3f}" if probe_sim is not None else "⏳"
+            progress.set_postfix(
+                **{
+                    "loss/g/total": f"{total_avg:.3f}",
+                    "eval/probe_mel_sim": sim_note,
+                },
+                refresh=True,
             )
         for k, v in scalar_dict.items():
             writer_eval.add_scalar(k, v, epoch)
@@ -1011,6 +962,9 @@ def train_and_evaluate(
         # Принудительный сброс на диск: иначе при остановке процесса
         # теряется хвост до flush_secs (120 с) незаписанных событий.
         writer_eval.flush()
+
+    if rank == 0:
+        progress.close()
 
     # Обнуляем накопленное за интервал на всех ранках, не только на rank 0
     if epoch % hps.train.log_interval == 0:
