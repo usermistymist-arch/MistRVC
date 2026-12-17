@@ -622,6 +622,10 @@ def _resolve_pretrains(pretrain, pretrain_g, pretrain_d, sample_rate, exp_dir):
         return (yield from ensure_pretrains(pretrain, sample_rate))
     except ValueError as error:
         raise gr.Error(str(error)) from error
+    except OSError as error:
+        # OSError покрывает и requests.RequestException (обрыв сети),
+        # и брак файла — как в _prepare_manual_pretrain.
+        raise gr.Error(f"Не удалось скачать претрейн «{pretrain}»: {error}") from error
 
 
 def _drain(generator):

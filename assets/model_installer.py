@@ -1,5 +1,6 @@
 import os
 import re
+import time
 import zipfile
 
 import requests
@@ -103,38 +104,71 @@ def check_and_install_models():
         print(f"Ошибка при загрузке модели: {e}")
 
 
-def download_with_progress(url, path):
-    """Качает файл, отдавая строки прогресса. Качает во временный файл."""
-    response = requests.get(url, stream=True, timeout=(15, 60))
-    if response.status_code != 200:
-        raise ValueError(f"Не удалось скачать {url}: HTTP {response.status_code}")
+def download_with_progress(url, path, attempts=5):
+    """Качает файл, отдавая строки прогресса. Обрыв — докачка с места обрыва.
 
-    # content-length описывает сжатое тело: при gzip размеры не сравнимы.
-    total = int(response.headers.get("content-length", 0))
-    if response.headers.get("content-encoding", "identity").lower() != "identity":
-        total = 0
-    done, last_shown = 0, -1
+    Качает в .part; при обрыве повторный запрос с Range продолжает файл
+    с уже записанного места. Целевой файл появляется только целым.
+    """
     tmp_path = path + ".part"
+    done, total = 0, 0
     try:
-        with open(tmp_path, "wb") as out:
-            for chunk in response.iter_content(chunk_size=1024 * 1024):
-                if not chunk:
-                    continue
-                out.write(chunk)
-                done += len(chunk)
-                if total:
-                    percent = done * 100 // total
-                    if percent >= last_shown + 5:
-                        last_shown = percent
-                        # "\r" — метка живой строки: журнал обновляет её на месте.
-                        yield (
-                            f"\r  {os.path.basename(path)}: {percent}% "
-                            f"({done // 1024 // 1024}/{total // 1024 // 1024} МБ)"
-                        )
-        # Подменяем целевой файл только целым: обрыв связи иначе оставит
-        # огрызок, который потом навсегда считается установленным.
-        if total and done != total:
-            raise OSError(f"скачано {done} из {total} байт")
+        for attempt in range(1, attempts + 1):
+            done = os.path.getsize(tmp_path) if os.path.exists(tmp_path) else 0
+            headers = {"Range": f"bytes={done}-"} if done else {}
+            try:
+                response = requests.get(
+                    url, stream=True, timeout=(15, 60), headers=headers
+                )
+                if response.status_code == 416 and done:
+                    # .part уже полного размера — доотдавать нечего.
+                    break
+                if response.status_code not in (200, 206):
+                    raise ValueError(
+                        f"Не удалось скачать {url}: HTTP {response.status_code}"
+                    )
+                # content-length описывает сжатое тело: при gzip размеры не сравнимы.
+                length = int(response.headers.get("content-length", 0))
+                if (
+                    response.headers.get("content-encoding", "identity").lower()
+                    != "identity"
+                ):
+                    length = 0
+                if response.status_code == 206:
+                    mode = "ab"  # сервер отдал остаток — дописываем
+                    total = done + length if length else 0
+                else:
+                    # Range проигнорирован — качаем с нуля.
+                    mode, done, total = "wb", 0, length
+                last_shown = done * 100 // total if total else -1
+                with open(tmp_path, mode) as out:
+                    for chunk in response.iter_content(chunk_size=1024 * 1024):
+                        if not chunk:
+                            continue
+                        out.write(chunk)
+                        done += len(chunk)
+                        if total:
+                            percent = done * 100 // total
+                            if percent >= last_shown + 5:
+                                last_shown = percent
+                                # "\r" — метка живой строки: журнал обновляет её на месте.
+                                yield (
+                                    f"\r  {os.path.basename(path)}: {percent}% "
+                                    f"({done // 1024 // 1024}/{total // 1024 // 1024} МБ)"
+                                )
+                if total and done != total:
+                    raise OSError(f"скачано {done} из {total} байт")
+                break  # тело дочитано целиком
+            except (requests.RequestException, OSError) as error:
+                if attempt == attempts:
+                    raise
+                pause = min(10, 2 * attempt)
+                yield (
+                    f"  [!] Обрыв связи ({error.__class__.__name__}), "
+                    f"докачка с {done // 1024 // 1024} МБ через {pause} с "
+                    f"(попытка {attempt + 1}/{attempts})…"
+                )
+                time.sleep(pause)
         if not is_valid_checkpoint(tmp_path):
             raise OSError("файл не читается как чекпоинт PyTorch")
         os.replace(tmp_path, path)
