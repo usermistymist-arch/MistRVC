@@ -115,8 +115,14 @@ def _kill_process_tree(proc: subprocess.Popen, sig: int, process_group_id=None) 
         pass
 
 
-def request_stop() -> str:
-    """Обработчик кнопки «Остановить». Вызывается с queue=False."""
+def stop_task() -> str:
+    """Останавливает текущую задачу и возвращает код результата.
+
+    Коды: «none» — задачи нет; «pending» — задача завершится перед следующей
+    командой; «soft» — обучение доучит эпоху и сохранится; «force» — процесс
+    остановлен принудительно; «fail» — остановить не удалось.
+    Коды использует консоль app.py; текст для кнопки собирает request_stop().
+    """
     global _stop_requested, _force_stopped
     with _lock:
         already_requested = _stop_requested
@@ -128,8 +134,8 @@ def request_stop() -> str:
         job = _job
     if proc is None:
         if active:
-            return "Остановка запрошена: задача завершится перед следующей командой."
-        return "Нет запущенного процесса."
+            return "pending"
+        return "none"
 
     # Мягкая остановка обучения: первое нажатие только ставит флаг — процесс
     # доучит текущую эпоху, сохранит чекпоинт и модель последней эпохи и выйдет сам.
@@ -153,7 +159,7 @@ def request_stop() -> str:
             if job is not None:
                 for line in (bar, message, bar):
                     job.append(line)
-            return ""
+            return "soft"
         except OSError:
             pass  # не удалось поставить флаг — останавливаем принудительно
 
@@ -173,8 +179,24 @@ def request_stop() -> str:
     try:
         proc.wait(timeout=5)
     except subprocess.TimeoutExpired:
-        return "Не удалось остановить процесс — проверьте оставшиеся дочерние процессы."
-    return "Процесс и его дочерние процессы остановлены."
+        return "fail"
+    return "force"
+
+
+# Тексты кнопки «Завершить процесс» по кодам stop_task(). Для «soft» текст
+# пуст: баннер остановки уже напечатан в консоль и добавлен в журнал задачи.
+_STOP_MESSAGES = {
+    "none": "Нет запущенного процесса.",
+    "pending": "Остановка запрошена: задача завершится перед следующей командой.",
+    "soft": "",
+    "force": "Процесс и его дочерние процессы остановлены.",
+    "fail": "Не удалось остановить процесс — проверьте оставшиеся дочерние процессы.",
+}
+
+
+def request_stop() -> str:
+    """Обработчик кнопки «Завершить процесс». Вызывается с queue=False."""
+    return _STOP_MESSAGES[stop_task()]
 
 
 def _release_inference_cache() -> None:
@@ -323,7 +345,7 @@ def _run_commands(job: _Job, commands: list) -> None:
         job.finish(message)
     finally:
         # Сбрасываем только по реальному завершению задачи, а не по обрыву
-        # соединения: иначе osиротевший процесс стал бы неуправляемым.
+        # соединения: иначе осиротевший процесс стал бы неуправляемым.
         with _lock:
             _job_active = False
             _process = None
@@ -380,8 +402,11 @@ def watch_job(job: _Job | None = None):
         yield ""
         return
     while True:
+        # Признак завершения читаем ДО снимка: finish() вызывается последним,
+        # поэтому при finished=True снимок уже содержит все строки журнала.
+        finished = job.finished
         yield job.snapshot()
-        if job.finished:
+        if finished:
             return
         time.sleep(POLL_INTERVAL)
 

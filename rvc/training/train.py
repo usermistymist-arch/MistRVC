@@ -609,7 +609,7 @@ def run(hps, rank, n_gpus, device, device_id):
         # копятся за весь интервал, а не выбрасываются через эпоху.
         metrics_acc = MetricsAccumulator()
         for epoch in range(epoch_str, hps.total_epoch + 1):
-            train_and_evaluate(
+            stop_handled = train_and_evaluate(
                 hps,
                 rank,
                 epoch,
@@ -632,6 +632,10 @@ def run(hps, rank, n_gpus, device, device_id):
                 and os.path.exists(hps.stop_file)
                 and epoch < hps.total_epoch
             ):
+                # Если остановку запросили уже после проверок в train_and_evaluate,
+                # финальное сообщение там не напечаталось — выводим его здесь.
+                if rank == 0 and not stop_handled:
+                    print("\n[!] Обучение остановлено пользователем.", flush=True)
                 break
     finally:
         # Уничтожение группы процессов для корректного закрытия программы
@@ -983,6 +987,12 @@ def train_and_evaluate(
             checkpoint_path = os.path.join(hps.model_dir, "checkpoint.pth")
             save_checkpoint(net_g, optim_g, net_d, optim_d, epoch, checkpoint_path)
 
+            # Кнопка могла быть нажата во время долгой записи чекпоинта (особенно
+            # на Google Drive) — уже после проверки stop_requested выше. Перечитываем
+            # флаг, чтобы точность, ZIP и финальное сообщение учли остановку.
+            if not stop_requested and hps.stop_file and os.path.exists(hps.stop_file):
+                stop_requested = True
+
             # Сохранение промежуточной модели
             weights_dir = os.path.join(hps.model_dir, "weights")
             os.makedirs(weights_dir, exist_ok=True)
@@ -1047,6 +1057,7 @@ def train_and_evaluate(
                         "последней эпохи сохранены.",
                         flush=True,
                     )
+    return stop_requested if rank == 0 else False
 
 
 if __name__ == "__main__":

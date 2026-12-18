@@ -55,7 +55,7 @@ from assets.version import __version__, __version_info__
 from gradio_ui.cheats import style_slot
 from gradio_ui.common import model_dropdowns, refresh_models
 from gradio_ui.inference import conversion_tab
-from gradio_ui.jobs import busy, request_stop, watch_job
+from gradio_ui.jobs import busy, stop_task, watch_job
 from gradio_ui.tools import tools_tab
 from gradio_ui.training import refresh_trained_models, training_tab
 
@@ -296,13 +296,13 @@ def _console_controls() -> None:
             continue
         if busy() and not waiting:
             waiting = True
-            status = request_stop()
+            status = stop_task()
             after = "перезапустится" if restart else "закроется"
             if status == "soft":
+                # Баннер об остановке уже напечатал stop_task — здесь только
+                # консольная специфика: судьба приложения и повторная команда.
                 print(
-                    "[!] Остановка запрошена: "
-                    "обучение завершит текущую эпоху, сохранит чекпоинт и модель "
-                    f"последней эпохи, затем остановится, и приложение {after}. "
+                    f"[!] После остановки приложение {after}. "
                     "Повторите команду для принудительной остановки без сохранения.",
                     flush=True,
                 )
@@ -311,16 +311,36 @@ def _console_controls() -> None:
                     f"[!] Задача остановлена принудительно. Приложение {after}.",
                     flush=True,
                 )
-            else:
-                print("[!] Задача завершается, подождите.", flush=True)
+            elif status == "pending":
+                print(
+                    "[!] Задача завершится перед следующей командой. "
+                    f"Приложение {after}.",
+                    flush=True,
+                )
+            elif status == "fail":
+                print(
+                    "[!] Не удалось остановить процесс — "
+                    "проверьте оставшиеся дочерние процессы. "
+                    "Повторите команду для принудительного завершения приложения.",
+                    flush=True,
+                )
+            else:  # «none»: задача успела завершиться сама
+                print(f"[!] Задача уже завершилась. Приложение {after}.", flush=True)
             threading.Thread(
                 target=_exit_when_job_done, args=(restart,), daemon=True
             ).start()
             continue
         if busy():
             # То же, что второе нажатие «Завершить процесс» в интерфейсе.
-            request_stop()
-            print("[!] Принудительная остановка без сохранения.", flush=True)
+            status = stop_task()
+            if status == "force":
+                print("[!] Принудительная остановка без сохранения.", flush=True)
+            elif status == "fail":
+                print(
+                    "[!] Не удалось остановить процесс — "
+                    "проверьте оставшиеся дочерние процессы.",
+                    flush=True,
+                )
         _request_exit(restart)
 
 
