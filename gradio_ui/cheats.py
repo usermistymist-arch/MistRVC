@@ -47,17 +47,30 @@ def _style_value() -> str:
     return f"<style>{rules}</style>" if rules else ""
 
 
-def apply_code(code):
-    """Активирует код; повторный ввод того же кода отменяет эффект."""
+def _effect(code):
+    """Эффект по коду или None, если код не распознан."""
     text = _SALT + (code or "").strip().lower()
     digest = hashlib.sha256(text.encode("utf-8")).hexdigest()
-    effect = _CODES.get(digest)
+    return _CODES.get(digest)
+
+
+def button_label(code):
+    """Подпись кнопки: «Деактивировать», если введённый код уже активен."""
+    effect = _effect(code)
+    if effect is not None and effect in _active:
+        return gr.update(value="Деактивировать")
+    return gr.update(value="Активировать")
+
+
+def apply_code(code):
+    """Активирует код; повторный ввод того же кода отменяет эффект."""
+    effect = _effect(code)
     if effect is None:
-        return gr.update(), "Код не распознан"
+        return gr.update(), "Код не распознан", gr.update()
     if effect in _active:
         _active.discard(effect)
         message = "Код деактивирован"
     else:
         _active.add(effect)
         message = "Код активирован"
-    return gr.update(value=_style_value()), message
+    return gr.update(value=_style_value()), message, button_label(code)

@@ -63,5 +63,7 @@ while :; do
     app_exit_code=0
     running_interface "$@" || app_exit_code=$?
     [ "$app_exit_code" -eq 42 ] || break
+    # Перезапуск начинает с чистого экрана, как cls в run-MistRVC.bat.
+    clear || true
 done
 exit "$app_exit_code"

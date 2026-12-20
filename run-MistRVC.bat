@@ -21,6 +21,8 @@ rem Код 42 — приложение попросило перезапуск (
 :restart_loop
 call :running_interface %*
 set "APP_EXIT_CODE=!errorlevel!"
+rem Отчёт об обновлении нужен только на первом запуске: дальше экран очищается.
+set "MISTRVC_NO_CLS="
 if "!APP_EXIT_CODE!"=="42" goto :restart_loop
 if not "!APP_EXIT_CODE!"=="0" (
     echo.

@@ -5,7 +5,7 @@ import gradio as gr
 
 from assets.notebook_check import colab_check, kaggle_check
 from assets.paths import PROJECT_ROOT
-from gradio_ui.cheats import apply_code, style_outputs
+from gradio_ui.cheats import apply_code, button_label, style_outputs
 
 # Настройки там же, где модели обучения: Drive в Colab, working в Kaggle,
 # корень репозитория локально. MISTRVC_SETTINGS_DIR переопределяет.
@@ -152,7 +152,14 @@ def settings_tab():
     cheat_btn.click(
         fn=apply_code,
         inputs=[cheat_input],
-        outputs=[*style_outputs(), status_text],
+        outputs=[*style_outputs(), status_text, cheat_btn],
+        show_progress="hidden",
+        api_name=False,
+    )
+    cheat_input.input(
+        fn=button_label,
+        inputs=[cheat_input],
+        outputs=[cheat_btn],
         show_progress="hidden",
         api_name=False,
     )
