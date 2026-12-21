@@ -55,8 +55,11 @@ def slice_segments(
     elif dim == 3:
         ret = torch.zeros_like(x[:, :, :segment_size])
 
+    # Один перенос индексов на CPU вместо .item() на каждый элемент батча:
+    # каждый .item() — синхронизация GPU посреди forward.
+    ids = ids_str.tolist()
     for i in range(x.size(0)):
-        idx_str = ids_str[i].item()
+        idx_str = ids[i]
         idx_end = idx_str + segment_size
         if dim == 2:
             ret[i] = x[i, idx_str:idx_end]
@@ -132,6 +135,8 @@ def grad_norm(parameters, norm_type: float = 2.0):
     if not parameters:
         return 0.0
 
+    # Тензор без .item(): синхронизация GPU случится один раз в конце батча
+    # (MetricsAccumulator.update сам вызовет .item()), а не посреди шага.
     return torch.linalg.vector_norm(
         torch.stack([p.grad.norm(norm_type) for p in parameters]), ord=norm_type
-    ).item()
+    )

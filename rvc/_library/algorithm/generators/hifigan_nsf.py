@@ -297,26 +297,21 @@ class HiFiGANNSFGenerator(torch.nn.Module):
         for i, (ups, noise_convs) in enumerate(zip(self.ups, self.noise_convs)):
             x = torch.nn.functional.leaky_relu(x, self.lrelu_slope)
             # Apply upsampling layer
+            blocks = self.resblocks[i * self.num_kernels : (i + 1) * self.num_kernels]
             if self.training and self.checkpointing:
                 x = checkpoint(ups, x, use_reentrant=False)
                 x = x + noise_convs(har_source)
-                xs = sum(
-                    [
-                        checkpoint(resblock, x, use_reentrant=False)
-                        for j, resblock in enumerate(self.resblocks)
-                        if j in range(i * self.num_kernels, (i + 1) * self.num_kernels)
-                    ],
-                )
+                # Складываем по одному: sum([...]) держит все выходы сразу и
+                # копирует первый через 0 + tensor — лишняя пиковая VRAM.
+                xs = checkpoint(blocks[0], x, use_reentrant=False)
+                for resblock in blocks[1:]:
+                    xs = xs + checkpoint(resblock, x, use_reentrant=False)
             else:
                 x = ups(x)
                 x = x + noise_convs(har_source)
-                xs = sum(
-                    [
-                        resblock(x)
-                        for j, resblock in enumerate(self.resblocks)
-                        if j in range(i * self.num_kernels, (i + 1) * self.num_kernels)
-                    ],
-                )
+                xs = blocks[0](x)
+                for resblock in blocks[1:]:
+                    xs = xs + resblock(x)
             x = xs / self.num_kernels
 
         x = torch.nn.functional.leaky_relu(x)

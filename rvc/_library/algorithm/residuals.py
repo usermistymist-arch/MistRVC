@@ -239,17 +239,23 @@ class ResidualCouplingLayer(torch.nn.Module):
         stats = self.post(h) * x_mask
         if not self.mean_only:
             m, logs = torch.split(stats, [self.half_channels] * 2, 1)
+            if not reverse:
+                x1 = m + x1 * torch.exp(logs) * x_mask
+                logdet = torch.sum(logs, [1, 2])
+            else:
+                x1 = (x1 - m) * torch.exp(-logs) * x_mask
         else:
+            # mean_only: logs — нули, exp(0)=1. Умножение на единицу и аллокация
+            # нулей не нужны: результат бит-в-бит тот же.
             m = stats
-            logs = torch.zeros_like(m)
-
-        if not reverse:
-            x1 = m + x1 * torch.exp(logs) * x_mask
-            x = torch.cat([x0, x1], 1)
-            logdet = torch.sum(logs, [1, 2])
-            return x, logdet
-        x1 = (x1 - m) * torch.exp(-logs) * x_mask
+            if not reverse:
+                x1 = m + x1 * x_mask
+                logdet = torch.zeros(x.size(0), dtype=m.dtype, device=m.device)
+            else:
+                x1 = (x1 - m) * x_mask
         x = torch.cat([x0, x1], 1)
+        if not reverse:
+            return x, logdet
         return x
 
     def remove_weight_norm(self):

@@ -1863,7 +1863,7 @@ class TransformerEncoder(nn.Module):
                 padding_mask, self.required_seq_len_multiple, dim=-1, value=True
             )
         x = F.dropout(x, p=self.dropout, training=self.training).transpose(0, 1)
-        layer_results = []
+        layer_results = []  # не заполняется: HubertModel его игнорирует, а хранение всех слоёв зря держит VRAM
         r = None
 
         for i, layer in enumerate(self.layers):
@@ -1885,8 +1885,6 @@ class TransformerEncoder(nn.Module):
                         need_weights=False,
                         corpus_key=corpus_key,
                     )
-                if i >= min_layer:
-                    layer_results.append((x, z, lr))
             if i == tgt_layer:
                 r = x
                 break
@@ -2353,15 +2351,17 @@ class HubertModel(BaseFairseqModel):
         features = self.forward_features(source)
         if target_list is not None:
             features, target_list = self.forward_targets(features, target_list)
-        features_pen = features.float().pow(2).mean()
+        # Пенальти признаков нужен только обучающему пути (features_only=False);
+        # инференс его не читает. Клон немаскированных признаков не используется
+        # вовсе — не тратим на них память и время.
+        if not features_only:
+            features_pen = features.float().pow(2).mean()
         features = self.layer_norm(features.transpose(1, 2))
-        unmasked_features = features.clone()
         if padding_mask is not None:
             padding_mask = self.forward_padding_mask(features, padding_mask)
         if self.post_extract_proj is not None:
             features = self.post_extract_proj(features)
         features = self.dropout_input(features)
-        unmasked_features = self.dropout_features(unmasked_features)
         if mask:
             x, mask_indices = self.apply_mask(features, padding_mask, target_list)
         else:

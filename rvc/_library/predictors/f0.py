@@ -21,20 +21,26 @@ class RMVPEF0:
     def __init__(self, device, sample_rate=16000):
         self.device = device
         self.sample_rate = sample_rate
-        self.model_og = RMVPE(RMVPE_PATH, self.device, hpa=False)
-        self.model_hpa = RMVPE(HPA_RMVPE_PATH, self.device, hpa=True)
+        # Модели грузятся по запросу: второй предиктор зря занимал бы VRAM.
+        self._models = {}
 
-    def get_f0(self, audio, f0_min=61, f0_max=2218, type_rmvpe="rmvpe", extended=False):
-        # f0_min/f0_max здесь не используются: диапазон применяется к результату
-        # в pipeline.py (только инференс), чтобы данные обучения не менялись.
+    def _get_model(self, type_rmvpe):
         if type_rmvpe == "rmvpe":
-            model = self.model_og
+            path, hpa = RMVPE_PATH, False
         elif type_rmvpe == "hpa-rmvpe":
-            model = self.model_hpa
+            path, hpa = HPA_RMVPE_PATH, True
         else:
             raise ValueError(
                 f"Недопустимое значение: {type_rmvpe!r}. Доступные варианты: 'rmvpe' и 'hpa-rmvpe'."
             )
+        if type_rmvpe not in self._models:
+            self._models[type_rmvpe] = RMVPE(path, self.device, hpa=hpa)
+        return self._models[type_rmvpe]
+
+    def get_f0(self, audio, f0_min=61, f0_max=2218, type_rmvpe="rmvpe", extended=False):
+        # f0_min/f0_max здесь не используются: диапазон применяется к результату
+        # в pipeline.py (только инференс), чтобы данные обучения не менялись.
+        model = self._get_model(type_rmvpe)
 
         f0, conf_nat = model.infer_from_audio_conf(audio, thred=0.03)
         if extended:

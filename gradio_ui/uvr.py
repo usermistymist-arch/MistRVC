@@ -211,6 +211,7 @@ def _separate(
             },
         )
 
+    separator = None
     try:
         yield _reset_stems()
         _release_inference_cache()
@@ -240,6 +241,9 @@ def _separate(
     except Exception as error:
         raise gr.Error(f"Ошибка разделения PolUVR ({arch}): {error}") from error
     finally:
+        # Отпускаем модель до gc/empty_cache: иначе ссылка в кадре генератора
+        # держит веса, и очистка кэша не возвращает VRAM драйверу.
+        separator = None
         gc.collect()
         if torch.cuda.is_available():
             torch.cuda.empty_cache()

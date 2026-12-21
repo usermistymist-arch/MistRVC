@@ -77,7 +77,9 @@ class WaveNet(torch.nn.Module):
             )
 
     def forward(self, x, x_mask, g=None):
-        output = x.clone().zero_()
+        # zeros_like вместо clone().zero_(): не копируем данные x, чтобы тут же
+        # их обнулить — сразу аллоцируем нули той же формы/dtype/device.
+        output = torch.zeros_like(x)
 
         # Apply conditional layer if global conditioning is provided
         g = self.cond_layer(g) if g is not None else None

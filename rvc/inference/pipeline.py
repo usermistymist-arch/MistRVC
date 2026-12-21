@@ -19,6 +19,21 @@ from rvc._library.predictors.f0 import (
 bh, ah = signal.butter(N=5, Wn=48, btype="high", fs=16000)
 
 
+def load_faiss_index(file_index):
+    """Читает индекс FAISS и его векторы; (None, None), если файла нет или он битый."""
+    if not file_index or not os.path.exists(file_index):
+        return None, None
+    try:
+        index = faiss.read_index(file_index)
+        big_npy = index.reconstruct_n(0, index.ntotal)
+        return index, big_npy
+    except Exception as error:
+        logging.warning(
+            f"Не удалось загрузить индекс FAISS: {error}. Инференс продолжится без него."
+        )
+        return None, None
+
+
 # Класс для обработки аудио
 class AudioProcessor:
     @staticmethod
@@ -50,7 +65,7 @@ class AudioProcessor:
             size=target_audio.shape[0],
             mode="linear",
         ).squeeze()
-        rms2 = torch.maximum(rms2, torch.zeros_like(rms2) + 1e-6)
+        rms2 = rms2.clamp(min=1e-6)
 
         adjusted_audio = (
             target_audio
@@ -220,9 +235,9 @@ class VC:
             del feats0
 
         del feats, padding_mask
-        if torch.cuda.is_available():
-            torch.cuda.empty_cache()
-
+        # empty_cache на каждом сегменте только тормозит: аллокатор PyTorch сам
+        # переиспользует блоки, а cudaFree синхронизирует GPU. Итоговая очистка
+        # остаётся в конце pipeline().
         return audio1
 
     def pipeline(
@@ -240,21 +255,21 @@ class VC:
         volume_envelope,
         protect,
         check_cancel=None,
+        preloaded_index=None,
     ):
         """Основной конвейер для преобразования аудио.
 
         check_cancel — необязательная контрольная точка: вызывается на
         границах этапов и сегментов и бросает исключение, если запрос устарел.
+        preloaded_index — готовая пара (index, big_npy) из пакетной конвертации:
+        индекс читается один раз на пакет, а не на каждый файл.
         """
         index = big_npy = None
-        if file_index and os.path.exists(file_index) and index_rate != 0:
-            try:
-                index = faiss.read_index(file_index)
-                big_npy = index.reconstruct_n(0, index.ntotal)
-            except Exception as error:
-                logging.warning(
-                    f"Не удалось загрузить индекс FAISS: {error}. Инференс продолжится без него."
-                )
+        if preloaded_index is not None:
+            # Пакетная конвертация читает индекс один раз и передаёт готовым.
+            index, big_npy = preloaded_index
+        elif index_rate != 0:
+            index, big_npy = load_faiss_index(file_index)
 
         opt_ts = []
         audio = signal.filtfilt(bh, ah, audio)
@@ -268,7 +283,7 @@ class VC:
 
             for t in range(self.t_center, audio.shape[0], self.t_center):
                 segment = audio_sum[t - self.t_query : t + self.t_query]
-                min_index = np.where(np.abs(segment) == np.abs(segment).min())[0][0]
+                min_index = int(np.abs(segment).argmin())
                 opt_ts.append(t - self.t_query + min_index)
 
         s = 0

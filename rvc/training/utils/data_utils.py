@@ -101,7 +101,9 @@ class TextAudioLoaderMultiNSFsid(torch.utils.data.Dataset):
 
         """
         phone = np.load(phone)
-        phone = np.repeat(phone, 2, axis=0)
+        # Кэп 900 строк после repeat эквивалентен кэпу 450 до: строки дальше
+        # всё равно отбрасывались бы — не удваиваем то, что не понадобится.
+        phone = np.repeat(phone[:450], 2, axis=0)
         pitch = np.load(pitch)
         pitchf = np.load(pitchf)
         n_num = min(phone.shape[0], 900)

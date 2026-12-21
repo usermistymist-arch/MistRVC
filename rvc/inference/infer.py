@@ -12,7 +12,7 @@ from rvc._library.audio import load_audio, save_audio
 from rvc._library.config import Config
 from rvc._library.embedders.fairseq import load_model
 from rvc.inference.cancel import ConversionCancelled, check, new_token
-from rvc.inference.pipeline import VC
+from rvc.inference.pipeline import VC, load_faiss_index
 from rvc.inference.postprocess import cut_silence, noise_gate, restore_silence
 
 AUDIO_EXTENSIONS = {
@@ -117,6 +117,18 @@ def get_vc(model_path):
     # Удаляем ненужный слой
     del net_g.enc_q
     net_g.load_state_dict(cpt["weight"], strict=False)
+    # Сворачиваем weight_norm в обычные веса: формула та же, что пересчитывалась
+    # на каждый conv каждого сегмента, но теперь считается один раз при загрузке.
+    # weight_norm в проекте — из torch.nn.utils.parametrizations, поэтому снимается
+    # через remove_parametrizations; legacy remove_weight_norm его не видит.
+    for module in list(net_g.modules()):
+        if hasattr(module, "parametrizations") and "weight" in module.parametrizations:
+            torch.nn.utils.parametrize.remove_parametrizations(module, "weight")
+        else:
+            try:
+                torch.nn.utils.remove_weight_norm(module)
+            except ValueError:
+                pass
     net_g = net_g.to(config.device).float().eval()
 
     # Инициализируем объект конвертера голоса
@@ -177,18 +189,16 @@ def load_pipeline(rvc_model):
     display_progress(0.2, f"Загружаем модель '{rvc_model}'...", False)
     model_path, index_path = load_rvc_model(rvc_model)
     display_progress(0.3, "Получаем конвертер голоса...", False)
-    cpt, net_g, tgt_sr, vc = get_vc(model_path)
+    _, net_g, tgt_sr, vc = get_vc(model_path)
 
-    num_speakers = cpt["weight"]["emb_g.weight"].shape[0]
-
+    # В кэше только то, что читает convert_one: cpt и num_speakers нигде
+    # не используются, а cpt держал бы в RAM всю копию весов чекпоинта.
     return {
         "embedder": embedder_model,
-        "cpt": cpt,
         "net_g": net_g,
         "tgt_sr": tgt_sr,
         "vc": vc,
         "index_path": index_path,
-        "num_speakers": num_speakers,
     }
 
 
@@ -272,6 +282,7 @@ def convert_one(
     output_format="flac",
     speaker_id=0,
     check_cancel=None,
+    preloaded_index=None,
 ):
     if check_cancel is not None:
         check_cancel()
@@ -311,6 +322,7 @@ def convert_one(
         volume_envelope=volume_envelope,
         protect=protect,
         check_cancel=check_cancel,
+        preloaded_index=preloaded_index,
     )
 
     # --- Возврат тишины ---
@@ -452,6 +464,8 @@ def rvc_batch_infer(
     token = new_token()
     print(f"\n[⚙️] Пакетная конвертация: {len(inputs)} файл(ов), модель '{rvc_model}'")
     pipe = get_pipeline(rvc_model)
+    # Индекс читается один раз на весь пакет, а не на каждый файл.
+    preloaded_index = load_faiss_index(pipe["index_path"]) if index_rate != 0 else None
     done, failed = [], []
     for num, input_path in enumerate(inputs, 1):
         # Отмена между файлами: остаток пакета не запускается.
@@ -484,6 +498,7 @@ def rvc_batch_infer(
                 output_format=output_format,
                 speaker_id=speaker_id,
                 check_cancel=lambda: check(token),
+                preloaded_index=preloaded_index,
             )
             done.append(output_path)
         except ConversionCancelled:

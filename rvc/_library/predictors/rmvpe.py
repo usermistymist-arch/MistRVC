@@ -790,15 +790,11 @@ class RMVPE:
         center = np.argmax(salience, axis=1)
         salience = np.pad(salience, ((0, 0), (4, 4)))
         center += 4
-        todo_salience = []
-        todo_cents_mapping = []
-        starts = center - 4
-        ends = center + 5
-        for idx in range(salience.shape[0]):
-            todo_salience.append(salience[:, starts[idx] : ends[idx]][idx])
-            todo_cents_mapping.append(self.cents_mapping[starts[idx] : ends[idx]])
-        todo_salience = np.array(todo_salience)
-        todo_cents_mapping = np.array(todo_cents_mapping)
+        # Окна 9 отсчётов вокруг пика сразу для всех кадров: те же значения
+        # и порядок, что в покадровом цикле, но без Python-цикла.
+        idx = center[:, None] + np.arange(-4, 5)[None, :]
+        todo_salience = salience[np.arange(salience.shape[0])[:, None], idx]
+        todo_cents_mapping = self.cents_mapping[idx]
         product_sum = np.sum(todo_salience * todo_cents_mapping, 1)
         weight_sum = np.sum(todo_salience, 1)
         devided = product_sum / weight_sum

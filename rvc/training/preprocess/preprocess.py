@@ -105,6 +105,7 @@ class PreProcess:
         self.wavs16k_dir = os.path.join(exp_dir, "data", "sliced_audios_16k")
         os.makedirs(self.gt_wavs_dir, exist_ok=True)
         os.makedirs(self.wavs16k_dir, exist_ok=True)
+        self._created_dirs = {self.gt_wavs_dir, self.wavs16k_dir}
 
         # Инициализация Slicer для нарезки аудио
         self.slicer = Slicer(
@@ -123,6 +124,13 @@ class PreProcess:
         self.overlap = 0.3  # Перекрытие между сегментами
         self.tail = self.percentage + self.overlap  # Хвост для обработки
         self.normalize = normalize  # Флаг для включения/выключения нормализации
+
+    def _ensure_dir(self, path):
+        # Папки создаём один раз за прогон: makedirs на каждое окно — лишние
+        # FUSE-вызовы, особенно дорогие на Google Drive.
+        if path not in self._created_dirs:
+            os.makedirs(path, exist_ok=True)
+            self._created_dirs.add(path)
 
     def norm_write(self, tmp_audio, speaker_name, idx0, idx1):
         if self.normalize:
@@ -143,8 +151,8 @@ class PreProcess:
             speaker_gt_dir = self.gt_wavs_dir
             speaker_16k_dir = self.wavs16k_dir
             filename = f"{idx0}_{idx1}.wav"
-        os.makedirs(speaker_gt_dir, exist_ok=True)
-        os.makedirs(speaker_16k_dir, exist_ok=True)
+        self._ensure_dir(speaker_gt_dir)
+        self._ensure_dir(speaker_16k_dir)
 
         wavfile.write(
             os.path.join(speaker_gt_dir, filename),

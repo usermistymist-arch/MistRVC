@@ -57,6 +57,14 @@ class DataPreprocessor:
         self.hubert_model = self._load_hubert_model()
         # process_files переключит на медленный путь, если 16 кГц-кэша нет
         self.use_16k_cache = True
+        self._created_dirs = set()
+
+    def _ensure_dir(self, path):
+        # Папки создаём один раз за прогон: makedirs на каждый файл — лишние
+        # FUSE-вызовы, особенно дорогие на Google Drive.
+        if path not in self._created_dirs:
+            os.makedirs(path, exist_ok=True)
+            self._created_dirs.add(path)
 
     def _load_hubert_model(self):
         """Загрузка модели HuBERT"""
@@ -124,6 +132,7 @@ class DataPreprocessor:
         os.makedirs(f0_quant_path, exist_ok=True)
         os.makedirs(f0_voiced_path, exist_ok=True)
         os.makedirs(features_path, exist_ok=True)
+        self._created_dirs.update((f0_quant_path, f0_voiced_path, features_path))
 
         # Сбор файлов для обработки (рекурсивно)
         files_to_process = []
@@ -169,8 +178,8 @@ class DataPreprocessor:
                     else f0_voiced_path
                 )
 
-                os.makedirs(f0_quant_dir, exist_ok=True)
-                os.makedirs(f0_voiced_dir, exist_ok=True)
+                self._ensure_dir(f0_quant_dir)
+                self._ensure_dir(f0_voiced_dir)
 
                 opt_path1 = os.path.join(f0_quant_dir, file)
                 opt_path2 = os.path.join(f0_voiced_dir, file)
@@ -207,7 +216,7 @@ class DataPreprocessor:
                     if speaker_dir
                     else features_path
                 )
-                os.makedirs(features_dir, exist_ok=True)
+                self._ensure_dir(features_dir)
 
                 out_path = os.path.join(features_dir, file.replace(".wav", ".npy"))
 

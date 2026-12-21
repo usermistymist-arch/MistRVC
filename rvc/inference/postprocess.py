@@ -60,23 +60,16 @@ def cut_silence(
 
     is_silent = _rms_below_threshold(audio, sample_rate, 10.0, threshold_linear)
 
-    # Находим все участки тишины
-    silence_regions_raw = []
-    in_silence = False
-    start_idx = 0
-
-    for i, silent in enumerate(is_silent):
-        if silent and not in_silence:
-            in_silence = True
-            start_idx = i
-        elif not silent and in_silence:
-            in_silence = False
-            end_idx = i
-            if end_idx - start_idx >= min_silence_samples:
-                silence_regions_raw.append((start_idx, end_idx))
-
-    if in_silence and len(is_silent) - start_idx >= min_silence_samples:
-        silence_regions_raw.append((start_idx, len(is_silent)))
+    # Находим все участки тишины по границам False→True / True→False
+    # (тот же приём, что в noise_gate): результат покадрового обхода, но векторно.
+    edges = np.diff(np.concatenate(([False], is_silent, [False])).astype(np.int8))
+    starts = np.flatnonzero(edges == 1)
+    ends = np.flatnonzero(edges == -1)
+    silence_regions_raw = [
+        (int(s), int(e))
+        for s, e in zip(starts, ends, strict=True)
+        if e - s >= min_silence_samples
+    ]
 
     if not silence_regions_raw:
         return audio, []
