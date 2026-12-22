@@ -160,6 +160,7 @@ def settings_tab():
         fn=button_label,
         inputs=[cheat_input],
         outputs=[cheat_btn],
+        trigger_mode="always_last",
         show_progress="hidden",
         api_name=False,
     )

@@ -1,5 +1,7 @@
 import os
 import sys
+import threading
+import time
 from multiprocessing import cpu_count
 
 import faiss
@@ -9,6 +11,35 @@ from tqdm import tqdm
 
 exp_dir = str(sys.argv[1])
 index_algorithm = str(sys.argv[2])
+
+
+def _run_with_timer(label: str, func, *args) -> None:
+    r"""Выполняет func(*args) в фоновом потоке, показывая живой таймер.
+
+    Строка с ведущим "\r" — живой прогресс: журнал задачи обновляет её
+    на месте, как tqdm-бар; итоговая строка встаёт на её место.
+    """
+    done = threading.Event()
+    failure = []
+
+    def _work():
+        try:
+            func(*args)
+        except BaseException as error:  # noqa: BLE001 — пробрасываем в основной поток
+            failure.append(error)
+        finally:
+            done.set()
+
+    threading.Thread(target=_work, daemon=True).start()
+    start = time.monotonic()
+    while not done.wait(1.0):
+        seconds = int(time.monotonic() - start)
+        print(f"\r{label}… {seconds // 60}:{seconds % 60:02d}", end="", flush=True)
+    seconds = int(time.monotonic() - start)
+    if failure:
+        raise failure[0]
+    print(f"\r{label} — готово за {seconds // 60}:{seconds % 60:02d}")
+
 
 try:
     print("\n[3/3] - Запуск процесса генерации индекса...")
@@ -70,17 +101,15 @@ try:
             clusters = min(10000, total)
             if clusters < total:
                 print(f"KMeans: {total} векторов → {clusters} центроидов")
-                big_npy = (
-                    MiniBatchKMeans(
-                        n_clusters=clusters,
-                        verbose=False,
-                        batch_size=256 * cpu_count(),
-                        compute_labels=False,
-                        init="random",
-                    )
-                    .fit(big_npy)
-                    .cluster_centers_
+                kmeans = MiniBatchKMeans(
+                    n_clusters=clusters,
+                    verbose=False,
+                    batch_size=256 * cpu_count(),
+                    compute_labels=False,
+                    init="random",
                 )
+                _run_with_timer("KMeans: обучение центроидов", kmeans.fit, big_npy)
+                big_npy = kmeans.cluster_centers_
 
         n_ivf = min(int(16 * np.sqrt(big_npy.shape[0])), big_npy.shape[0] // 39)
 
@@ -88,8 +117,7 @@ try:
         index_ivf_added = faiss.extract_index_ivf(index_added)
         index_ivf_added.nprobe = 1
 
-        print("Обучение индекса...")
-        index_added.train(big_npy)
+        _run_with_timer("Обучение индекса", index_added.train, big_npy)
 
         batch_size_add = 8192
         for i in tqdm(

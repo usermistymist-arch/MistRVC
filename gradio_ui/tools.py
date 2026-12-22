@@ -1,4 +1,4 @@
-"""Вкладка «Инструменты»: разделение чекпоинта, конвертация метрик TensorBoard."""
+"""Вкладка «Инструменты»: конвертация метрик TensorBoard, разделение чекпоинта."""
 
 import os
 
@@ -189,48 +189,6 @@ def _convert_tb_to_txt(
 
 
 def tools_tab():
-    with gr.Accordion("Разделение чекпоинта (G / D)", open=True):
-        gr.Markdown("Единый `checkpoint.pth` → `G_pretrain.pth` + `D_pretrain.pth`.")
-        with gr.Row():
-            with gr.Column(scale=2):
-                with gr.Column() as upload_file:
-                    checkpoint_file = gr.File(
-                        label="Чекпоинт", file_types=[".pth"], file_count="single"
-                    )
-                with gr.Column(visible=False) as enter_local_file:
-                    checkpoint_path = gr.Textbox(
-                        label="Путь к чекпоинту:",
-                        info="Введите полный путь к файлу .pth",
-                    )
-                with gr.Row():
-                    show_upload_button = gr.Button(
-                        value="Загрузить файл с устройства",
-                        visible=False,
-                    )
-                    show_enter_button = gr.Button(value="Ввести путь к файлу")
-            split_dir = gr.Textbox(DEFAULT_SPLIT_DIR, label="Папка результата", scale=3)
-
-        split_btn = gr.Button("Разделить", variant="primary")
-        split_message = gr.Textbox(label="Результат", lines=4, interactive=False)
-
-        # Переключение видимости между загрузкой и вводом пути
-        wire_file_or_path(
-            upload_file,
-            enter_local_file,
-            checkpoint_path,
-            checkpoint_file,
-            show_upload_button,
-            show_enter_button,
-        )
-
-        split_btn.click(
-            lambda file_obj, path_str, out_dir: _split_checkpoint(
-                resolve_path(file_obj) or resolve_path(path_str), out_dir
-            ),
-            inputs=[checkpoint_file, checkpoint_path, split_dir],
-            outputs=split_message,
-        )
-
     with gr.Accordion("Конвертация TensorBoard eval файлов .0 в .txt", open=True):
         gr.Markdown(
             "Загрузите один или несколько файлов событий TensorBoard (например, `events.out.tfevents...0`) "
@@ -286,4 +244,45 @@ def tools_tab():
             _convert_tb_to_txt,
             inputs=[tb_files, tb_path, epochs_mode, merge_files],
             outputs=[tb_file_output],
+        )
+    with gr.Accordion("Разделение чекпоинта (G / D)", open=True):
+        gr.Markdown("Единый `checkpoint.pth` → `G_pretrain.pth` + `D_pretrain.pth`.")
+        with gr.Row():
+            with gr.Column(scale=2):
+                with gr.Column() as upload_file:
+                    checkpoint_file = gr.File(
+                        label="Чекпоинт", file_types=[".pth"], file_count="single"
+                    )
+                with gr.Column(visible=False) as enter_local_file:
+                    checkpoint_path = gr.Textbox(
+                        label="Путь к чекпоинту:",
+                        info="Введите полный путь к файлу .pth",
+                    )
+                with gr.Row():
+                    show_upload_button = gr.Button(
+                        value="Загрузить файл с устройства",
+                        visible=False,
+                    )
+                    show_enter_button = gr.Button(value="Ввести путь к файлу")
+            split_dir = gr.Textbox(DEFAULT_SPLIT_DIR, label="Папка результата", scale=3)
+
+        split_btn = gr.Button("Разделить", variant="primary")
+        split_message = gr.Textbox(label="Результат", lines=4, interactive=False)
+
+        # Переключение видимости между загрузкой и вводом пути
+        wire_file_or_path(
+            upload_file,
+            enter_local_file,
+            checkpoint_path,
+            checkpoint_file,
+            show_upload_button,
+            show_enter_button,
+        )
+
+        split_btn.click(
+            lambda file_obj, path_str, out_dir: _split_checkpoint(
+                resolve_path(file_obj) or resolve_path(path_str), out_dir
+            ),
+            inputs=[checkpoint_file, checkpoint_path, split_dir],
+            outputs=split_message,
         )

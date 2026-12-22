@@ -893,19 +893,19 @@ def training_tab():
                 scale=2,
             )
         with gr.Row(equal_height=True):
-            save_to_zip = gr.Checkbox(
-                False,
-                label="Собрать ZIP в конце",
-                info="В конце обучения или при мягкой остановке собрать "
-                "архив «имя_модели.zip»: веса последней сохранённой эпохи, индекс "
-                "и speakers.txt. Готовый пакет для загрузки во вкладке «Модели».",
-            )
             save_precision = gr.Dropdown(
                 SAVE_PRECISION_CHOICES,
                 value=DEFAULT_SAVE_PRECISION,
                 label="Точность моделей",
                 info="float16 - половинная точность (размер .pth файлов уменьшается с ≈109,7 МБ до ≈54,9 МБ). "
                 "Само обучение всегда идёт в float32 - влияет только на размер сохраняемых весов.",
+            )
+            save_to_zip = gr.Checkbox(
+                False,
+                label="Собрать ZIP в конце",
+                info="В конце обучения или при мягкой остановке собрать "
+                "архив «имя_модели.zip»: веса последней сохранённой эпохи, индекс "
+                "и speakers.txt. Готовый пакет для загрузки во вкладке «Модели».",
             )
         with gr.Accordion("Стабилизация обучения", open=False):
             gr.Markdown(
