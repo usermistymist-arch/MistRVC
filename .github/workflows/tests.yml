@@ -1,0 +1,1041 @@
+name: Tests
+
+on:
+  push:
+    paths:
+      - 'requirements.txt'
+      - 'constraints.txt'
+      - 'assets/**'
+      - 'app.py'
+      - 'gradio_ui/**'
+      - 'rvc/**'
+      - '.github/workflows/tests.yml'
+  pull_request:
+    paths:
+      - 'requirements.txt'
+      - 'constraints.txt'
+      - 'assets/**'
+      - 'app.py'
+      - 'gradio_ui/**'
+      - 'rvc/**'
+      - '.github/workflows/tests.yml'
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  rvc_cli:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ['3.11', '3.12', '3.13']
+
+    steps:
+    - name: Checkout code
+      uses: actions/checkout@v7
+
+    - name: Set up Python ${{ matrix.python-version }}
+      uses: actions/setup-python@v7
+      with:
+        python-version: ${{ matrix.python-version }}
+
+    - name: Install ffmpeg
+      run: |
+        sudo apt-get update
+        sudo apt-get install -y ffmpeg
+
+    - name: Cache uv packages
+      uses: actions/cache@v6
+      with:
+        path: ~/.cache/uv
+        key: uv-${{ runner.os }}-py${{ matrix.python-version }}-${{ hashFiles('requirements.txt', 'constraints.txt') }}
+        restore-keys: |
+          uv-${{ runner.os }}-py${{ matrix.python-version }}-
+
+    - name: Install dependencies
+      run: |
+        pip install --no-cache-dir uv
+        # Версии зеркалят локальную установку (install-MistRVC.bat/.sh) и code_linter.yml
+        uv pip install torch==2.11 torchaudio==2.11 torchvision==0.26 torchcodec==0.11 --index-url https://download.pytorch.org/whl/cpu -q --system
+        uv pip install -r requirements.txt -c constraints.txt -q --system
+
+    - name: Unit test DSP (noise gate, silence round-trip)
+      run: |
+        python3 - <<'PY'
+        import numpy as np
+        from rvc.inference.postprocess import cut_silence, noise_gate, restore_silence
+
+        sr = 40000
+        rng = np.random.default_rng(0)
+        quiet = (rng.standard_normal(sr) * 1e-4).astype(np.float32)   # ~ -80 dBFS
+        tone = (0.2 * np.sin(2 * np.pi * 220 * np.arange(sr) / sr)).astype(np.float32)
+        x = np.concatenate([quiet, tone, quiet])
+        y = noise_gate(x, sr)
+        assert y.shape == x.shape, "длина изменилась"
+        assert np.isfinite(y).all()
+        m = sr // 2
+        assert np.abs(y[:m]).max() < 1e-6, "шум слева не подавлен"
+        assert np.abs(y[-m:]).max() < 1e-6, "шум справа не подавлен"
+        mid = slice(sr + sr // 4, 2 * sr - sr // 4)
+        assert np.allclose(y[mid], x[mid], atol=1e-6), "полезный сигнал искажён"
+        assert np.abs(noise_gate(quiet, sr)).max() < 1e-6, "тихий файл не обнулён"
+        loud = (0.2 * rng.standard_normal(3 * sr)).astype(np.float32)
+        assert np.allclose(noise_gate(loud, sr), loud, atol=1e-6), "громкий файл изменён"
+        # Round-trip cut_silence -> restore_silence: «модель» = идентичность.
+        # Тоны по 2 с и две паузы по 4 с; буфер 1 с -> вырезается по ~2 с из каждой паузы.
+        sr16 = 16000
+        tone1 = (0.2 * np.sin(2 * np.pi * 220 * np.arange(2 * sr16) / sr16)).astype(np.float32)
+        tone2 = (0.2 * np.sin(2 * np.pi * 330 * np.arange(2 * sr16) / sr16)).astype(np.float32)
+        tone3 = (0.2 * np.sin(2 * np.pi * 440 * np.arange(2 * sr16) / sr16)).astype(np.float32)
+        pause = np.zeros(4 * sr16, dtype=np.float32)
+        x = np.concatenate([tone1, pause, tone2, pause, tone3])
+
+        processed, regions = cut_silence(x, sr16)
+        assert len(regions) == 2, regions
+        assert len(processed) == len(x) - sum(cut for _, cut in regions)
+
+        for tgt_sr in (16000, 40000):
+            rate = tgt_sr / sr16
+            if tgt_sr == sr16:
+                model_out = processed.copy()
+            else:
+                # Идеальная «модель»: линейная интерполяция 16 кГц -> tgt_sr.
+                model_out = np.interp(
+                    np.arange(int(round(len(processed) * rate))) / rate,
+                    np.arange(len(processed)),
+                    processed,
+                ).astype(np.float32)
+            restored = restore_silence(model_out, regions, len(processed), tgt_sr)
+            assert abs(len(restored) - round(len(x) * rate)) <= 1, (tgt_sr, len(restored))
+            assert np.isfinite(restored).all()
+            # Паузы восстановлены на своих местах (середина, вне кроссфейдов).
+            for a, b in ((2, 6), (8, 12)):
+                mid = restored[int((a + 0.25) * tgt_sr):int((b - 0.25) * tgt_sr)]
+                assert np.abs(mid).max() < 1e-3, (tgt_sr, a, float(np.abs(mid).max()))
+            # Тоны не искажены вне зон кроссфейда (0.25 с запас от границ пауз).
+            # atol 1e-2: вставка округляется до сэмпла tgt_sr (до пол-сэмпла рассинхрона).
+            for a in (0, 6, 12):
+                lo = int((a + (0.25 if a else 0.0)) * tgt_sr)
+                hi = int((a + 2 - 0.25) * tgt_sr)
+                ideal = np.interp(np.arange(lo, hi) / rate, np.arange(len(x)), x).astype(np.float32)
+                assert np.allclose(restored[lo:hi], ideal, atol=1e-2), (tgt_sr, a)
+
+        # Без длинных пауз: сигнал не тронут, регионов нет.
+        no_cut, no_regions = cut_silence(tone1, sr16)
+        assert no_regions == [] and np.array_equal(no_cut, tone1)
+        assert restore_silence(tone1, [], len(tone1), sr16) is tone1
+
+        # Полностью тихий файл: длина сохраняется, тишина остаётся тишиной.
+        quiet16 = np.zeros(3 * sr16, dtype=np.float32)
+        q_processed, q_regions = cut_silence(quiet16, sr16)
+        assert len(q_regions) == 1
+        q_restored = restore_silence(q_processed, q_regions, len(q_processed), sr16)
+        assert len(q_restored) == len(quiet16) and np.abs(q_restored).max() == 0.0
+
+        print("noise gate OK")
+        print("silence round-trip OK")
+        PY
+
+    - name: Index step smoke test (synthetic features, Faiss + KMeans)
+      run: |
+        python3 - <<'PY'
+        """Смоук шага «Построить индекс» на синтетических признаках.
+
+        extract_index.py читает sys.argv при импорте, поэтому запускаем
+        его как подпроцесс — так же, как это делает UI. Покрываем ветки
+        Faiss и KMeans, живой таймер построения и пропуск при существующем
+        индексе.
+        """
+        import os
+        import subprocess
+        import sys
+        import tempfile
+        from pathlib import Path
+
+        import faiss
+        import numpy as np
+
+        def run_index(exp_dir: Path, algorithm: str):
+            result = subprocess.run(
+                [sys.executable, "-m", "rvc.training.preprocess.extract_index",
+                 str(exp_dir), algorithm],
+                capture_output=True, text=True, timeout=900,
+                env={**os.environ, "PYTHONUNBUFFERED": "1"},
+            )
+            assert result.returncode == 0, result.stdout + result.stderr
+            return result.stdout
+
+        rng = np.random.default_rng(1234)
+
+        # Малый набор: ветка Faiss — IVF обучается на всех векторах, без сжатия.
+        with tempfile.TemporaryDirectory() as tmp:
+            exp = Path(tmp) / "misttest"
+            exp.mkdir()
+            feats = exp / "data" / "features"
+            feats.mkdir(parents=True)
+            for i in range(20):
+                np.save(feats / f"clip_{i}.npy", rng.standard_normal((100, 768)).astype(np.float32))
+            stdout = run_index(exp, "Faiss")
+            assert "Индекс успешно сохранен" in stdout, stdout
+            assert "Обучение индекса — готово за" in stdout, stdout
+            index = faiss.read_index(str(exp / "misttest.index"))
+            assert index.ntotal == 2000 and index.d == 768
+            # Повторный запуск: индекс уже есть — процесс должен пропустить построение.
+            stdout = run_index(exp, "Faiss")
+            assert "Индекс уже существует" in stdout, stdout
+            assert "Пропускаем генерацию" in stdout, stdout
+
+        # Набор больше 10000 векторов: ветка KMeans — сжатие до 10000 центроидов,
+        # IVF обучается и заполняется центроидами (ntotal = 10000).
+        with tempfile.TemporaryDirectory() as tmp:
+            exp = Path(tmp) / "misttest"
+            exp.mkdir()
+            feats = exp / "data" / "features"
+            feats.mkdir(parents=True)
+            for i in range(150):
+                np.save(feats / f"clip_{i}.npy", rng.standard_normal((100, 768)).astype(np.float32))
+            stdout = run_index(exp, "KMeans")
+            assert "KMeans: 15000 векторов → 10000 центроидов" in stdout, stdout
+            assert "KMeans: обучение центроидов — готово за" in stdout, stdout
+            assert "Обучение индекса — готово за" in stdout, stdout
+            index = faiss.read_index(str(exp / "misttest.index"))
+            assert index.ntotal == 10000 and index.d == 768
+
+        print("Index step smoke test: OK")
+        PY
+
+    - name: Unit test tools (tfevents to txt, checkpoint split)
+      run: |
+        python3 - <<'PY'
+        """Юнит-тест инструментов: конвертация tfevents и сплит чекпоинта.
+
+        tfevents: слияние с отбрасыванием устаревших шагов после resume,
+        режим эпохи/шаги, форматы чисел, per-file режим, ошибки.
+        Сплит: фейковый единый чекпоинт -> G/D, ключи/epoch/lr, ошибки.
+        """
+        import glob
+        import os
+        import tempfile
+
+        import gradio as gr
+        import torch
+        from torch.utils.tensorboard import SummaryWriter
+
+        from gradio_ui.tools import _convert_tb_to_txt
+        from rvc.utils.split_checkpoint import split_checkpoint
+
+        # --- tfevents -> txt ---
+        with tempfile.TemporaryDirectory() as tmp:
+            run_a = os.path.join(tmp, "run_a")
+            run_b = os.path.join(tmp, "run_b")
+            writer = SummaryWriter(log_dir=run_a)
+            for step in range(1, 6):
+                writer.add_scalar("loss/g/mel", 10.0 - step, step, walltime=1000 + step)
+                writer.add_scalar("learning rate/G", 0.0001234567891, step, walltime=1000 + step)
+            writer.add_scalar("eval/probe_f0_frames", 1234.6, 1, walltime=1001)
+            writer.close()
+            writer = SummaryWriter(log_dir=run_b)
+            for step in range(3, 7):
+                writer.add_scalar("loss/g/mel", 100.0 + step, step, walltime=2000 + step)
+            writer.close()
+            # Имена фиксируем: два writer'а в одном процессе могут дать файлы,
+            # отличающиеся только uid-суффиксом, а он срезается при именовании .txt.
+            file_a = os.path.join(run_a, "events.out.tfevents.1000000001.ci.100.0")
+            file_b = os.path.join(run_b, "events.out.tfevents.2000000002.ci.200.0")
+            os.replace(glob.glob(os.path.join(run_a, "events.out.tfevents.*"))[0], file_a)
+            os.replace(glob.glob(os.path.join(run_b, "events.out.tfevents.*"))[0], file_b)
+
+            # Слияние: список нарочно в обратном порядке — сортировка по времени
+            # первой записи; записи A с шага >= 3 отбрасываются (resume).
+            outputs = _convert_tb_to_txt([file_b, file_a], "", epochs_mode=True, merge_files=True)
+            assert len(outputs) == 1, outputs
+            text = open(outputs[0], encoding="utf-8").read()
+            assert "Объединено файлов: 2" in text, text
+            assert "Отброшено устаревших записей: 3" in text, text
+            assert "[Эпоха 1] - 9.000000" in text, text
+            assert "[Эпоха 2] - 8.000000" in text, text
+            assert "[Эпоха 3] - 103.000000" in text, text
+            assert "[Эпоха 6] - 106.000000" in text, text
+            assert "7.000000" not in text, text          # устаревшая запись A (шаг 3)
+            assert "0.0001234568" in text, text          # LR — 10 знаков
+            assert "[Эпоха 1] - 1235" in text, text      # *_frames — целые
+
+            # Per-file: пути строкой через «;», режим шагов.
+            outputs = _convert_tb_to_txt(None, f"{file_a};{file_b}", epochs_mode=False, merge_files=False)
+            assert len(outputs) == 2 and outputs[0] != outputs[1], outputs
+            for path in outputs:
+                text = open(path, encoding="utf-8").read()
+                assert text.startswith("Файл: "), text
+                assert "[Шаг " in text and "[Эпоха " not in text, text
+
+            # Ошибки: нет источников; несуществующий файл.
+            for bad_args in ((None, ""), ([os.path.join(tmp, "missing.0")], "")):
+                try:
+                    _convert_tb_to_txt(*bad_args)
+                except gr.Error:
+                    pass
+                else:
+                    raise AssertionError(f"ожидался gr.Error для {bad_args}")
+
+        # --- Сплит чекпоинта ---
+        with tempfile.TemporaryDirectory() as tmp:
+            cpt_path = os.path.join(tmp, "checkpoint.pth")
+            g_weight = torch.arange(8, dtype=torch.float32)
+            d_weight = torch.arange(8, dtype=torch.float32) * -1
+            torch.save(
+                {
+                    "generator": {"model": {"weight": g_weight}, "optimizer": {"state": {}, "param_groups": []}},
+                    "discriminator": {"model": {"weight": d_weight}, "optimizer": {"state": {}, "param_groups": []}},
+                    "epoch": 7,
+                    "learning_rate": 2e-4,
+                },
+                cpt_path,
+            )
+            out_dir = os.path.join(tmp, "split")
+            message = split_checkpoint(cpt_path, out_dir)
+            assert "Эпоха чекпоинта: 7" in message, message
+            for name, weight in (("G_pretrain.pth", g_weight), ("D_pretrain.pth", d_weight)):
+                part = torch.load(os.path.join(out_dir, name), map_location="cpu", weights_only=True)
+                assert set(part) == {"model", "optimizer", "iteration", "learning_rate"}, part.keys()
+                assert part["iteration"] == 7 and part["learning_rate"] == 2e-4
+                assert torch.equal(part["model"]["weight"], weight)
+
+            # Ошибки: файла нет; не единый чекпоинт.
+            try:
+                split_checkpoint(os.path.join(tmp, "missing.pth"), out_dir)
+            except FileNotFoundError:
+                pass
+            else:
+                raise AssertionError("ожидался FileNotFoundError")
+            bad_path = os.path.join(tmp, "bad.pth")
+            torch.save({"model": {}}, bad_path)
+            try:
+                split_checkpoint(bad_path, out_dir)
+            except ValueError:
+                pass
+            else:
+                raise AssertionError("ожидался ValueError")
+
+        print("tools unit test OK")
+        PY
+
+    - name: Unit test training params contract and probe
+      run: |
+        python3 - <<'PY'
+        """Контракт параметров обучения и юниты зонда (probe).
+
+        save/load round-trip через meta.json, миграция save_half -> save_precision,
+        согласованность TRAIN_PARAM_ORDER / LAST_RUN_KEYS / LAST_RUN_CASTS,
+        квоты по спикерам, мьюты вне зонда, holdout-fallback, сброс при смене
+        filelist, сохранение чужих секций meta.json.
+        """
+        import contextlib
+        import io
+        import json
+        import os
+        import tempfile
+        from pathlib import Path
+
+        from gradio_ui import training as trn
+        from rvc.training.utils.probe import (
+            _speaker_quotas,
+            locked_probe,
+            read_meta,
+            save_dataset_info,
+            setup_probe,
+            update_meta,
+        )
+
+        # --- Контракт порядка параметров ---
+        order = trn.TRAIN_PARAM_ORDER
+        assert len(set(order)) == len(order)
+        assert set(trn.LAST_RUN_KEYS) == set(order) - {"sample_rate", "segment_len"}
+        assert set(trn.LAST_RUN_CASTS) == set(trn.LAST_RUN_KEYS) - {"pretrain", "pretrain_g", "pretrain_d"}
+
+        def make_exp(root, name, specs, mutes=2):
+            exp = Path(root) / name
+            (exp / "data").mkdir(parents=True)
+            lines = []
+            for sid, count in specs:
+                for i in range(count):
+                    stem = f"{sid}_{i}"
+                    lines.append(f"{stem}.wav|{stem}.npy|{stem}_f0.npy|{stem}_f0nsf.npy|{sid}")
+            for j in range(mutes):
+                stem = f"mute{j}_0"
+                lines.append(f"{stem}.wav|{stem}.npy|{stem}_f0.npy|{stem}_f0nsf.npy|0")
+            (exp / "data" / "filelist.txt").write_text("\n".join(lines), encoding="utf-8")
+            return exp, lines
+
+        # --- Квоты: сумма = size, разрешение ничьих детерминировано ---
+        assert _speaker_quotas({"0": 100, "1": 50, "2": 10}, 8) == {"0": 5, "1": 3, "2": 0}
+
+        with tempfile.TemporaryDirectory() as tmp:
+            # --- Round-trip save/load параметров обучения ---
+            original = trn.training_logs_dir
+            trn.training_logs_dir = lambda: tmp
+            name = "misttest"
+            exp = Path(tmp) / name
+            (exp / "data").mkdir(parents=True)
+            (exp / "data" / "config.json").write_text(
+                json.dumps({"data": {"sample_rate": 40000}, "train": {"seed": 1032003}}),
+                encoding="utf-8",
+            )
+            save_dataset_info(str(exp), 279.0, 3.1, 2)
+            update_meta(str(exp), index_method="KMeans")
+            values = {
+                "sample_rate": 40000,
+                "segment_len": 3.1,
+                "f0_method": "rmvpe",
+                "include_mutes": "2",
+                "normalize": True,
+                "total_epoch": "250",
+                "save_every_epoch": 20,
+                "batch_size": 16,
+                "pretrain": "TestPretrain",
+                "pretrain_g": "",
+                "pretrain_d": "https://example.com/D.pth",
+                "save_to_zip": True,
+                "save_precision": "half_final",
+                "d_lr_multiplier": "0.25",
+                "d_grad_max_norm": 0.0,
+                "d_label_smoothing": 0.05,
+                "g_lr_multiplier": 1.0,
+                "g_grad_max_norm": 500.0,
+                "deterministic": True,
+            }
+            trn._save_training_params(name, *[values[k] for k in order])
+            meta = read_meta(str(exp))
+            last_run = meta["last_run"]
+            assert set(last_run) == set(trn.LAST_RUN_CASTS) | {"pretrain"}
+            assert last_run["pretrain"] == "TestPretrain"
+            assert "pretrain_g" not in last_run and "pretrain_d" not in last_run
+            assert type(last_run["include_mutes"]) is int and last_run["include_mutes"] == 2
+            assert type(last_run["d_lr_multiplier"]) is float and last_run["d_lr_multiplier"] == 0.25
+            assert last_run["normalize"] is True and last_run["deterministic"] is True
+            # Чужие секции не затёрты записью last_run.
+            assert meta["index_method"] == "KMeans"
+            assert meta["dataset"]["segment_sec"] == 3.1
+            loaded = trn._load_training_params(name)
+            assert loaded["sample_rate"] == 40000 and loaded["segment_len"] == 3.1
+            expected = {k: cast(values[k]) for k, cast in trn.LAST_RUN_CASTS.items()}
+            expected["pretrain"] = "TestPretrain"
+            for key, want in expected.items():
+                assert loaded.get(key) == want, (key, loaded.get(key), want)
+            assert "pretrain_g" not in loaded and "pretrain_d" not in loaded
+
+            # --- Миграция save_half -> save_precision ---
+            for sub, old, want in (("mig_true", True, "half"), ("mig_false", False, "full")):
+                mig = Path(tmp) / sub
+                mig.mkdir()
+                update_meta(str(mig), last_run={"save_half": old, "batch_size": 8})
+                got = trn._load_training_params(sub)
+                assert got["save_precision"] == want, (sub, got)
+                saved = read_meta(str(mig))["last_run"]
+                assert "save_half" not in saved and saved["save_precision"] == want
+                assert saved["batch_size"] == 8
+                assert trn._load_training_params(sub)["save_precision"] == want  # идемпотентно
+            keep = Path(tmp) / "mig_keep"
+            keep.mkdir()
+            update_meta(str(keep), last_run={"save_half": False, "save_precision": "half_final"})
+            assert trn._load_training_params("mig_keep")["save_precision"] == "half_final"
+            assert "save_half" not in read_meta(str(keep))["last_run"]
+            # Мусор в save_precision не ломает загрузку: ключ отбрасывается.
+            update_meta(str(exp), last_run={"save_precision": "bogus"})
+            assert "save_precision" not in trn._load_training_params(name)
+            trn.training_logs_dir = original
+
+            # --- Зонд: fixed, квоты, мьюты, переиспользование, сброс, fallback ---
+            exp_p, lines = make_exp(tmp, "probe", [("0", 60), ("1", 30)])
+            save_dataset_info(str(exp_p), 279.0, 3.1, 2)
+            train_path, eval_path, note = setup_probe(str(exp_p), mode="fixed", size=6)
+            meta = read_meta(str(exp_p))
+            assert meta["mode"] == "fixed" and meta["size"] == 6
+            assert meta["eval_spk"] == {"0": 4, "1": 2}
+            assert len(meta["eval"]) == 6 and len(meta["margin"]) == 4
+            assert not any(os.path.basename(w).startswith("mute") for w in meta["eval"])
+            assert meta["dataset"]["segment_sec"] == 3.1  # секция нарезки сохранена
+            assert len(Path(train_path).read_text(encoding="utf-8").splitlines()) == 92
+            assert len(Path(eval_path).read_text(encoding="utf-8").splitlines()) == 6
+            assert "Обучающие данные, 6 сегм." in note, note
+            assert locked_probe(str(exp_p)) == ("fixed", 6)
+            # Повторный запуск с другими (mode, size): набор зафиксирован, не меняется.
+            setup_probe(str(exp_p), mode="holdout", size=10)
+            assert locked_probe(str(exp_p)) == ("fixed", 6)
+            assert read_meta(str(exp_p))["size"] == 6
+            # Смена filelist сбрасывает фиксацию; holdout на 91 сегменте -> fallback fixed.
+            with open(exp_p / "data" / "filelist.txt", "a", encoding="utf-8") as file:
+                file.write("\n0_60.wav|0_60.npy|0_60_f0.npy|0_60_f0nsf.npy|0")
+            assert locked_probe(str(exp_p)) is None
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                setup_probe(str(exp_p), mode="holdout", size=6)
+            assert "filelist.txt изменился" in buf.getvalue(), buf.getvalue()
+            assert "Выбран режим 'Обучающие данные'" in buf.getvalue(), buf.getvalue()
+            assert locked_probe(str(exp_p)) == ("fixed", 6)
+
+            # --- holdout на большом датасете: изъятие eval+margin из обучения ---
+            exp_h, lines_h = make_exp(tmp, "holdout", [("0", 150)])
+            train_path, eval_path, note = setup_probe(str(exp_h), mode="holdout", size=8)
+            meta = read_meta(str(exp_h))
+            assert meta["mode"] == "holdout" and meta["size"] == 8
+            assert locked_probe(str(exp_h)) == ("holdout", 8)
+            train_wavs = {l.split("|")[0] for l in Path(train_path).read_text(encoding="utf-8").splitlines()}
+            assert len(train_wavs) == 142, len(train_wavs)  # 152 строки - 8 eval - 2 margin
+            assert not (set(meta["eval"]) | set(meta["margin"])) & train_wavs
+            assert any(w.startswith("mute") for w in train_wavs)  # мьюты остаются в обучении
+            assert "142 из 152" in note, note
+
+            # --- holdout-fallback: остаток меньше 2 батчей ---
+            exp_b, _ = make_exp(tmp, "batchfall", [("0", 130)], mutes=0)
+            setup_probe(str(exp_b), mode="holdout", size=24, batch_size=64)
+            assert read_meta(str(exp_b))["mode"] == "fixed"
+
+        print("training params & probe unit test OK")
+        PY
+
+    - name: Unit test jobs journal protocol (live bar, stop, reconnect)
+      run: |
+        python3 - <<'PY'
+        """Протокол журнала jobs.py: живой бар, остановка, переподключение.
+
+        Фейковые «обучающие» скрипты вместо реального train.py: проверяем
+        контракт вывода (\r — живой бар, \n — строка), коды stop_task,
+        мягкую остановку через stop-файл, убийство дерева процессов,
+        сброс устаревшего флага и подключение к задаче после обрыва.
+        """
+        import os
+        import sys
+        import tempfile
+        import textwrap
+        import time
+        from pathlib import Path
+
+        import gradio as gr
+
+        from gradio_ui import jobs
+
+
+        def wait_for(predicate, timeout=30.0):
+            deadline = time.monotonic() + timeout
+            while time.monotonic() < deadline:
+                if predicate():
+                    return True
+                time.sleep(0.05)
+            return False
+
+
+        def finish_snapshot(job, timeout=30.0):
+            # _job_active сбрасывается под тем же замком, что и _process = None.
+            assert wait_for(lambda: job.finished and not jobs._job_active, timeout), job.snapshot()
+            return job.snapshot()
+
+
+        def script(tmp, name, body):
+            path = os.path.join(tmp, name)
+            Path(path).write_text(textwrap.dedent(body).lstrip("\n"), encoding="utf-8")
+            return [sys.executable, path]
+
+
+        def child_alive(pid):
+            """Жив ли процесс (CI — Linux): зомби после killpg считаем мёртвым."""
+            try:
+                stat = Path(f"/proc/{pid}/stat").read_text(encoding="utf-8")
+            except OSError:
+                return False
+            return stat.rsplit(")", 1)[1].split()[0] != "Z"
+
+
+        assert jobs.stop_task() == "none"  # задачи ещё не было
+        assert not jobs.busy()
+
+        with tempfile.TemporaryDirectory() as tmp:
+            # --- \r — живой бар, \n — завершённая строка ---
+            cmd = script(tmp, "protocol.py", r"""
+                import time
+                print("первая строка", flush=True)
+                for i in (1, 2, 3, 4):
+                    print(f"\rживой бар {i}", end="", flush=True)
+                    time.sleep(0.5)
+                print("\nзавершённая строка", flush=True)
+                print("хвост без перевода строки", end="", flush=True)
+                """)
+            job = jobs.start_job("Протокол", cmd, prefix="префикс задачи")
+            assert jobs.busy()
+
+            def bar_visible():
+                live = job.live
+                snap = job.snapshot()
+                return (
+                    live.startswith("живой бар")
+                    and snap.endswith(live)
+                    and "живой бар" not in snap[: len(snap) - len(live)]
+                )
+
+            assert wait_for(bar_visible, 60), job.snapshot()
+            snap = finish_snapshot(job)
+            assert "префикс задачи" in snap and "первая строка" in snap, snap
+            assert "живой бар 4" in snap and "завершённая строка" in snap, snap
+            assert "хвост без перевода строки" in snap, snap
+            assert snap.endswith("Готово.") and job.live == "", snap
+            assert not jobs.busy()
+
+            # --- Мягкая остановка: процесс выходит сам, вторая команда не запускается ---
+            stop_file = os.path.join(tmp, "soft.stop")
+            train = script(tmp, "train.py", r"""
+                import os
+                import time
+                stop = os.environ["MISTRVC_STOP_FILE"]
+                print("эпоха 1", flush=True)
+                for _ in range(400):
+                    if os.path.exists(stop):
+                        print("Чекпоинт сохранён, выходим", flush=True)
+                        raise SystemExit(0)
+                    time.sleep(0.05)
+                print("НЕ ДОЛЖНЫ ДОЙТИ", flush=True)
+                """)
+            second = script(tmp, "second.py", r"""
+                print("SECOND-RAN", flush=True)
+                """)
+            job = jobs.start_job("Мягкая остановка", [train, second], stop_file=stop_file)
+            assert wait_for(lambda: "эпоха 1" in job.snapshot(), 10), job.snapshot()
+            assert jobs.stop_task() == "soft"
+            assert os.path.exists(stop_file)
+            assert "Остановка запрошена" in job.snapshot()
+            snap = finish_snapshot(job)
+            assert "Чекпоинт сохранён" in snap, snap
+            assert "[!] Принудительно остановлено" not in snap and "SECOND-RAN" not in snap, snap
+            assert not os.path.exists(stop_file)  # флаг убран в finally
+            assert jobs.stop_task() == "none"
+
+            # --- Принудительная остановка: второе нажатие убивает и потомка ---
+            force_stop = os.path.join(tmp, "force.stop")
+            stubborn = script(tmp, "stubborn.py", r"""
+                import subprocess
+                import sys
+                import time
+                child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(120)"])
+                print(f"CHILD {child.pid}", flush=True)
+                time.sleep(120)
+                """)
+            job = jobs.start_job("Принудительная остановка", stubborn, stop_file=force_stop)
+            assert wait_for(lambda: "CHILD " in job.snapshot(), 10), job.snapshot()
+            pid = int(next(l for l in job.snapshot().splitlines() if l.startswith("CHILD ")).split()[1])
+            assert jobs.stop_task() == "soft"
+            assert jobs.stop_task() == "force"
+            snap = finish_snapshot(job)
+            assert "[!] Принудительно остановлено пользователем." in snap, snap
+            assert wait_for(lambda: not child_alive(pid), 10), f"потомок {pid} пережил остановку"
+            assert not jobs.busy()
+
+            # --- Устаревший stop-файл удалён при старте; флаги прошлой остановки сброшены ---
+            stale = os.path.join(tmp, "stale.stop")
+            Path(stale).write_text("stop\n", encoding="utf-8")
+            check = script(tmp, "check.py", r"""
+                import os
+                print("STOP-FILE" if os.path.exists(os.environ["MISTRVC_STOP_FILE"]) else "NO-STOP-FILE", flush=True)
+                """)
+            job = jobs.start_job("Устаревший флаг", check, stop_file=stale)
+            snap = finish_snapshot(job)
+            assert "NO-STOP-FILE" in snap and snap.endswith("Готово."), snap
+            assert not os.path.exists(stale)
+
+            # --- Обрыв наблюдателя не убивает задачу; переподключение видит журнал ---
+            slow = script(tmp, "slow.py", r"""
+                import time
+                for line in ("строка A", "строка B", "строка C"):
+                    print(line, flush=True)
+                    time.sleep(0.6)
+                """)
+            job = jobs.start_job("Переподключение", slow)
+            watcher = jobs.watch_job(job)
+            next(watcher)
+            watcher.close()  # обрыв соединения с браузером
+            assert not job.finished
+            try:
+                jobs.start_job("Параллельная", [sys.executable, "-c", "pass"])
+            except gr.Error:
+                pass
+            else:
+                raise AssertionError("ожидался gr.Error при параллельном запуске")
+            snap = ""
+            for snap in jobs.watch_job():  # без аргумента — текущая задача
+                pass
+            assert "строка A" in snap and "строка C" in snap and snap.endswith("Готово."), snap
+
+            # --- Ненулевой код выхода попадает в журнал ---
+            failing = script(tmp, "fail.py", r"""
+                print("перед ошибкой", flush=True)
+                raise SystemExit(3)
+                """)
+            job = jobs.start_job("Ошибка", failing)
+            snap = finish_snapshot(job)
+            assert "перед ошибкой" in snap and "[X] Ошибка (код 3)." in snap, snap
+
+        print("jobs journal protocol OK")
+        PY
+
+    - name: Unit test output naming and batch inputs
+      run: |
+        python3 - <<'PY'
+        """Имена выходных файлов и сбор списка файлов пакета.
+
+        build_output_path: подстановка ключей, «十» вместо «+», обрезка длинных
+        имён, удаление краевых разделителей, откат к имени исходника.
+        collect_batch_inputs: папка + прикреплённые файлы, фильтр расширений,
+        дубликаты, порядок, ошибки.
+        """
+        import os
+        import tempfile
+        from types import SimpleNamespace
+
+        from rvc.inference.infer import PLUS_SIGN, build_output_path, collect_batch_inputs
+
+        def stem_of(input_name, **kwargs):
+            """Имя выходного файла без расширения; папка вывода создаётся заново."""
+            with tempfile.TemporaryDirectory() as tmp:
+                out_dir = os.path.join(tmp, "out")
+                path = build_output_path(
+                    os.path.join(tmp, input_name), out_dir, "Tsoi", "flac", **kwargs
+                )
+                assert os.path.isdir(out_dir), "папка вывода не создана"
+                assert os.path.dirname(path) == out_dir, path
+                assert path.endswith(".flac"), path
+                return os.path.basename(path)[: -len(".flac")]
+
+        # --- Дефолтный шаблон: пустые ключи не оставляют краевых разделителей ---
+        assert stem_of("song.wav") == "song - Tsoi"
+        assert stem_of("song.wav", rvc_pitch=12) == f"{PLUS_SIGN}12 song - Tsoi"
+        assert stem_of("song.wav", rvc_pitch=-6) == "-6 song - Tsoi"
+        assert stem_of("song.wav", rvc_pitch=-6.0) == "-6 song - Tsoi"
+        assert stem_of("song.wav", speaker_name="Иван") == "song - Tsoi_Иван"
+        assert stem_of("song.wav", rvc_pitch=12, speaker_name="Иван") == f"{PLUS_SIGN}12 song - Tsoi_Иван"
+        # «+» вырезается фильтром имён Gradio — заменяется и в самом имени аудио.
+        assert stem_of("a+b.wav") == f"a{PLUS_SIGN}b - Tsoi"
+        assert stem_of("my.song.v2.wav") == "my.song.v2 - Tsoi"
+
+        # --- Свой шаблон: ключи, краевые разделители, откат к имени исходника ---
+        assert stem_of("song.wav", filename_template="{AUDIO_NAME}") == "song"
+        assert stem_of("song.wav", filename_template="{MODEL}_{AUDIO_NAME}") == "Tsoi_song"
+        assert stem_of("song.wav", filename_template="{_}{AUDIO_NAME}{_}") == "song"
+        assert stem_of("song.wav", filename_template="{SPEAKER}") == "song"
+        assert stem_of("song.wav", filename_template="{ }{_}") == "song"
+        assert stem_of("song.wav", filename_template="   ") == "song"
+
+        # --- Длинное имя: обрезка до 61 символа + «...», граница 120 не режется ---
+        long_stem = stem_of("x" * 130 + ".wav")
+        assert long_stem.startswith("x" * 61 + "..."), long_stem
+        assert "x" * 62 not in long_stem, long_stem
+        assert stem_of("y" * 120 + ".wav").startswith("y" * 120 + " - ")
+
+        # --- Расширение выхода берётся из параметра, а не из имени входа ---
+        with tempfile.TemporaryDirectory() as tmp:
+            path = build_output_path(os.path.join(tmp, "song.wav"), tmp, "Tsoi", "mp3")
+            assert os.path.basename(path) == "song - Tsoi.mp3", path
+
+        # --- Сбор списка пакета: папка + прикреплённые файлы ---
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = os.path.join(tmp, "batch")
+            os.makedirs(folder)
+            for name in ("file2.wav", "file10.WAV", "song.flac", "note.txt"):
+                open(os.path.join(folder, name), "wb").close()
+            os.makedirs(os.path.join(folder, "sub.wav"))  # каталог, а не файл
+            extra = os.path.join(tmp, "extra.mp3")
+            open(extra, "wb").close()
+            missing = os.path.join(tmp, "missing.wav")
+            in_folder = [os.path.join(folder, n) for n in ("file10.WAV", "file2.wav", "song.flac")]
+
+            # Папка идёт первой (порядок sorted), .txt и каталоги отброшены,
+            # расширение регистронезависимо; дубликат пути из gr.File убран.
+            got = collect_batch_inputs(folder, [extra, SimpleNamespace(name=extra), missing, None])
+            assert got == in_folder + [extra], got
+            # Тот же файл из папки и из списка — один раз, на месте папки.
+            assert collect_batch_inputs(folder, [os.path.join(folder, "song.flac")]) == in_folder
+            # Только прикреплённые файлы; пустая папка / пустой ввод — пустой список.
+            assert collect_batch_inputs("  ", [extra, extra]) == [extra]
+            assert collect_batch_inputs(None, []) == []
+            empty = os.path.join(tmp, "empty")
+            os.makedirs(empty)
+            assert collect_batch_inputs(empty, None) == []
+            try:
+                collect_batch_inputs(os.path.join(tmp, "nope"), None)
+            except ValueError:
+                pass
+            else:
+                raise AssertionError("ожидался ValueError для несуществующей папки")
+
+        print("output naming & batch inputs OK")
+        PY
+
+    - name: Unit test cheat codes
+      run: |
+        python3 - <<'PY'
+        """Чит-коды: распознавание, активация/деактивация, CSS-слот.
+
+        Секретные коды в проекте не хранятся, поэтому тестовый код инжектится
+        в _CODES (соль + SHA-256 считается здесь же). Проверяем нормализацию
+        ввода, подпись кнопки, накопление и снятие CSS, число выходов события.
+        """
+        import hashlib
+
+        import gradio as gr
+
+        from gradio_ui import cheats
+
+
+        def label_of(code):
+            return cheats.button_label(code)["value"]
+
+
+        def digest(code):
+            return hashlib.sha256((cheats._SALT + code).encode("utf-8")).hexdigest()
+
+
+        # Слот ещё не создан (app.py в этом процессе не строился) — CSS отдавать некому.
+        assert cheats.style_outputs() == []
+        assert cheats._style_value() == ""
+
+        # --- Нераспознанный код: ни CSS, ни подпись кнопки не меняются ---
+        for bad in ("not-a-real-code", "", "   ", None):
+            style, message, label = cheats.apply_code(bad)
+            assert message == "Код не распознан", (bad, message)
+            assert "value" not in style and "value" not in label, (bad, style, label)
+            assert label_of(bad) == "Активировать", bad
+        assert cheats._style_value() == ""
+
+        # --- Тестовый код поверх существующего эффекта no_info ---
+        code = "ci-test-code"
+        cheats._CODES[digest(code)] = "no_info"
+        assert label_of(code) == "Активировать"  # валидный, но ещё не активен
+
+        style, message, label = cheats.apply_code(f"  {code.upper()}  ")  # strip + lower
+        assert message == "Код активирован", message
+        css = style["value"]
+        assert css.startswith("<style>") and css.endswith("</style>"), css
+        assert ".prose{display:none !important}" in css, css
+        # Слот исключён из скрытия: иначе эффект спрятал бы сам себя и не отключился бы.
+        assert "#cheat-style" in css, css
+        assert label["value"] == "Деактивировать" and label_of(code) == "Деактивировать"
+
+        # Повторный ввод того же кода снимает эффект.
+        style, message, label = cheats.apply_code(code)
+        assert message == "Код деактивирован" and style["value"] == "", (message, style)
+        assert label["value"] == "Активировать" and label_of(code) == "Активировать"
+        assert cheats._style_value() == ""
+
+        # --- Два эффекта: CSS склеивается по алфавиту, снятие одного не трогает другой ---
+        cheats._CSS["zz_test"] = ".zz-test{display:none}"
+        other = "ci-other-code"
+        cheats._CODES[digest(other)] = "zz_test"
+        cheats.apply_code(code)
+        cheats.apply_code(other)
+        assert cheats._style_value() == f"<style>{cheats._CSS['no_info']}{cheats._CSS['zz_test']}</style>"
+        assert label_of(code) == label_of(other) == "Деактивировать"
+        cheats.apply_code(code)
+        assert cheats._style_value() == f"<style>{cheats._CSS['zz_test']}</style>"
+        assert label_of(code) == "Активировать" and label_of(other) == "Деактивировать"
+        cheats.apply_code(other)
+        assert cheats._style_value() == ""
+
+        # --- Слот и контракт числа выходов события cheat_btn.click ---
+        with gr.Blocks():
+            slot = cheats.style_slot()
+        assert slot.elem_id == "cheat-style"
+        assert cheats.style_outputs() == [slot]
+        assert len(cheats.apply_code(code)) == len(cheats.style_outputs()) + 2
+
+        # --- Возврат модуля в исходное состояние ---
+        cheats.apply_code(code)
+        cheats._CODES.pop(digest(code))
+        cheats._CODES.pop(digest(other))
+        del cheats._CSS["zz_test"]
+        assert not cheats._active and cheats._style_value() == ""
+        assert cheats.apply_code(code)[1] == "Код не распознан"
+
+        print("cheat codes OK")
+        PY
+
+    - name: Unit test F0 quantization invariant (training vs inference)
+      run: |
+        python3 - <<'PY'
+        """Инвариант квантования F0: обучение и инференс дают одни и те же бины.
+
+        preparing_data.coarse_f0 и pipeline.VC.get_f0 обязаны совпадать в
+        диапазоне 61..2218 Гц (якоря и 254 бина), иначе на инференсе модель
+        получает питч не той высоты. Модели подменяются стабами — проверяется
+        только математика; заодно фиксируем, когда включается расширенный
+        проход RMVPE: обучение — всегда, инференс — при f0_max > 1438.
+        """
+        import importlib
+        import os
+        import shutil
+        import sys
+        import tempfile
+
+        import numpy as np
+        import soundfile as sf
+
+        from rvc._library.config import Config
+        from rvc.inference import pipeline
+
+        calls = {"train": [], "infer": []}
+        f0_values = np.concatenate(
+            [
+                np.array([0.0, 61.0, 2218.0], dtype=np.float32),
+                np.linspace(61.0, 2218.0, 5000, dtype=np.float32),
+            ]
+        ).astype(np.float32)
+        state = {"f0": f0_values}
+
+
+        class TrainRMVPE:
+            def __init__(self, *args, **kwargs):
+                pass
+
+            def get_f0(self, audio, f0_min, f0_max, f0_method, extended=False):
+                calls["train"].append((f0_min, f0_max, f0_method, extended))
+                return state["f0"].copy()
+
+
+        class InferRMVPE(TrainRMVPE):
+            def get_f0(self, audio, f0_min, f0_max, f0_method, extended=False):
+                calls["infer"].append((f0_min, f0_max, f0_method, extended))
+                return state["f0"].copy()
+
+
+        class Hubert:
+            def to(self, *args, **kwargs):
+                return self
+
+            def eval(self):
+                return self
+
+
+        # --- Сторона обучения: модуль читает sys.argv при импорте ---
+        tmp = tempfile.mkdtemp()
+        sys.argv = ["preparing_data.py", tmp, "rmvpe", "40000", "2"]
+        prep = importlib.import_module("rvc.training.preprocess.preparing_data")
+        prep.RMVPEF0 = TrainRMVPE
+        prep.load_model = lambda *args, **kwargs: Hubert()
+        trainer = prep.DataPreprocessor()
+        assert (trainer.f0_bin, trainer.f0_min, trainer.f0_max) == (256, 61.0, 2218.0)
+
+        # Обучение всегда идёт расширенным проходом F0 и не режет диапазон.
+        wav16 = os.path.join(tmp, "clip.wav")
+        sf.write(wav16, np.zeros(16000, dtype=np.float32), 16000)
+        assert np.array_equal(trainer.compute_f0(wav16, "rmvpe"), f0_values)
+        assert calls["train"] == [(61.0, 2218.0, "rmvpe", True)], calls["train"]
+
+        # --- Сторона инференса: реальный VC.get_f0 со стабом вместо RMVPE ---
+        pipeline.RMVPEF0 = InferRMVPE
+        vc = pipeline.VC(40000, Config())
+        audio = np.zeros(16000, dtype=np.float32)
+        p_len = len(audio) // 160
+
+        bins_infer, f0_out = vc.get_f0(audio, p_len, 0, 61.0, 2218.0, "rmvpe")
+        bins_train = trainer.coarse_f0(f0_values.copy())
+        assert np.array_equal(bins_infer, bins_train), np.flatnonzero(bins_infer != bins_train)[:10]
+        assert bins_train.min() == 1 and bins_train.max() == 255
+        assert np.all(np.diff(bins_train[3:]) >= 0)  # монотонно по росту F0
+        assert np.array_equal(f0_out, f0_values)  # питч 0 не меняет сам F0
+        assert calls["infer"][-1] == (61.0, 2218.0, "rmvpe", True)
+
+        # Питч-шифт применяется до квантования — как если бы обучение видело сдвинутый F0.
+        for pitch in (12, -12, 5, -6.0):
+            got, _ = vc.get_f0(audio, p_len, pitch, 61.0, 2218.0, "rmvpe")
+            want = trainer.coarse_f0((f0_values * pow(2, pitch / 12)).astype(np.float32))
+            assert np.array_equal(got, want), (pitch, np.flatnonzero(got != want)[:10])
+
+        # Узкий диапазон с ползунков: расширенный проход выключен.
+        vc.get_f0(audio, p_len, 0, 62.0, 1108.0, "rmvpe")
+        assert calls["infer"][-1] == (62.0, 1108.0, "rmvpe", False)
+
+        # Документированное расхождение: вне диапазона инференс глушит кадр (бин 1),
+        # обучение сохраняет частоту и клампит её в границы (1 и 255).
+        state["f0"] = np.array([30.0, 3000.0], dtype=np.float32)
+        edge_infer, edge_f0 = vc.get_f0(audio, p_len, 0, 61.0, 2218.0, "rmvpe")
+        assert np.array_equal(edge_f0, np.zeros(2, dtype=np.float32)), edge_f0
+        assert np.array_equal(edge_infer, [1, 1]), edge_infer
+        assert np.array_equal(trainer.coarse_f0(state["f0"].copy()), [1, 255])
+
+        shutil.rmtree(tmp, ignore_errors=True)
+        print("F0 quantization invariant OK")
+        PY
+
+    - name: Install RVC models
+      run: |
+        python3 -m rvc.inference.modules.model_manager "https://huggingface.co/user-misty-mist/MistRVC_resources/resolve/main/tests/Victor_Tsoi.zip?download=true" "Tsoi"
+
+    - name: Set up test audio
+      run: |
+        mkdir -p audio
+        wget https://huggingface.co/user-misty-mist/MistRVC_resources/resolve/main/tests/BritishEnglishUKTest5.mp3 -O audio/test.mp3
+
+    - name: Run rvc script (дефолты CLI = настройки UI)
+      run: |
+        python3 -m rvc.inference.infer_cli rvc --input_path "audio/test.mp3" --rvc_model "Tsoi"
+
+    - name: Run rvc script (rmvpe, узкий F0, питч -6, mp3)
+      run: |
+        python3 -m rvc.inference.infer_cli rvc --input_path "audio/test.mp3" --rvc_model "Tsoi" --f0_method "rmvpe" --f0_min 62 --f0_max 1108 --rvc_pitch -6 --protect 0.5 --index_rate 0 --volume_envelope 1 --output_format "mp3"
+
+    - name: Run rvc script (fcpe, TTA-ансамбль, свой шаблон имени, wav)
+      run: |
+        ls -la models/RVC_models/Tsoi
+        python3 -m rvc.inference.infer_cli rvc --input_path "audio/test.mp3" --rvc_model "Tsoi" --f0_method "fcpe" --rvc_pitch 5 --volume_envelope 0 --output_format "wav" --speaker_name "CI" --filename_template "{AUDIO_NAME}_{MODEL}{_}{SPEAKER}_{PITCH_SHIFT}"
+
+    - name: Run rvc script (crepe-tiny, protect 0, ogg)
+      run: |
+        python3 -m rvc.inference.infer_cli rvc --input_path "audio/test.mp3" --rvc_model "Tsoi" --f0_method "crepe-tiny" --protect 0 --output_format "ogg"
+
+    - name: Verify output audio
+      run: |
+        python3 - <<'PY'
+        import glob
+        import numpy as np
+        import soundfile as sf
+        import torch
+
+        pth = glob.glob("models/RVC_models/Tsoi/*.pth")[0]
+        cpt = torch.load(pth, map_location="cpu", weights_only=True)
+        expected_sr = cpt["config"][-1]
+
+        src, src_sr = sf.read("audio/test.mp3")
+        src_sec = len(src) / src_sr
+
+        files = glob.glob("output/RVC_output/*")
+        assert files, "Выходных файлов нет"
+        for f in files:
+            audio, sr = sf.read(f)
+            if f.lower().endswith(".mp3"):
+                assert sr in (32000, 44100, 48000), f"{f}: sr={sr}, нестандартная частота MP3"
+            else:
+                assert sr == expected_sr, f"{f}: sr={sr}, ожидалось {expected_sr}"
+            assert np.isfinite(audio).all(), f"{f}: NaN/Inf в сэмплах"
+            sec = len(audio) / sr
+            assert 0.7 * src_sec < sec < 1.4 * src_sec, f"{f}: {sec:.1f}s против {src_sec:.1f}s исходника"
+            rms = float(np.sqrt(np.mean(audio ** 2)))
+            assert rms > 1e-4, f"{f}: тишина (RMS={rms:.2e})"
+            print(f"OK {f}: {sr} Hz, {sec:.1f} s, RMS={rms:.4f}")
+        PY
+
+    - name: Smoke import UI и обучение
+      run: |
+        python3 -c "import app; print('app import OK; PolUVR доступен:', app.uvr_ui is not None)"
+        python3 -m rvc.training.train --help > /dev/null && echo "train CLI OK"
+
+    - name: List output files
+      if: ${{ !cancelled() }}
+      run: ls -laR output || true
+
+    - name: Upload RVC output artifact
+      uses: actions/upload-artifact@v7
+      with:
+        name: rvc-audio-${{ matrix.python-version }}
+        path: output/RVC_output/
+        if-no-files-found: error
+        retention-days: 14

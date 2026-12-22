@@ -7,11 +7,13 @@ on:
     paths:
       - '**/*.py'
       - 'requirements.txt'
+      - 'constraints.txt'
       - '.github/workflows/code_linter.yml'
   pull_request:
     paths:
       - '**/*.py'
       - 'requirements.txt'
+      - 'constraints.txt'
       - '.github/workflows/code_linter.yml'
 
 jobs:
@@ -30,11 +32,20 @@ jobs:
         with:
           python-version: '3.13'
 
+      - name: Cache uv packages
+        uses: actions/cache@v6
+        with:
+          path: ~/.cache/uv
+          key: uv-lint-${{ runner.os }}-${{ hashFiles('requirements.txt', 'constraints.txt') }}
+          restore-keys: |
+            uv-lint-${{ runner.os }}-
+
       - name: Install dependencies
         run: |
           pip install --no-cache-dir uv
-          uv pip install --no-cache-dir torch==2.11 torchaudio==2.11 torchcodec==0.11 --index-url https://download.pytorch.org/whl/cpu -q --system
-          uv pip install --no-cache-dir flake8 pylint vulture ruff -r requirements.txt -q --system
+          # Версии зеркалят локальную установку (install-MistRVC.bat/.sh) и test_cli.yml
+          uv pip install torch==2.11 torchaudio==2.11 torchvision==0.26 torchcodec==0.11 --index-url https://download.pytorch.org/whl/cpu -q --system
+          uv pip install flake8 pylint vulture ruff -r requirements.txt -c constraints.txt -q --system
 
       # continue-on-error: накопленных замечаний слишком много для блокирующей проверки
       - name: Run flake8
