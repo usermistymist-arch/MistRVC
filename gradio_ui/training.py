@@ -65,6 +65,15 @@ SAVE_PRECISION_CHOICES = [
 ]
 SAVE_PRECISION_CODES = tuple(code for _, code in SAVE_PRECISION_CHOICES)
 DEFAULT_SAVE_PRECISION = "half_final"
+AMP_INFO = (
+    "Позволяет существенно ускорить тренировку и уменьшить потребление памяти "
+    "за счёт частичного использования половинной точности bfloat16, но "
+    "поддерживается не всеми видеокартами."
+)
+AMP_LOCKED_INFO = (
+    "Детерминированное обучение возможно только в полной точности float32 — "
+    "AMP отключён."
+)
 AUDIO_EXTENSIONS = (
     ".wav",
     ".mp3",
@@ -107,6 +116,7 @@ TRAIN_PARAM_ORDER = (
     "g_lr_multiplier",
     "g_grad_max_norm",
     "deterministic",
+    "amp",
 )
 # Ключи last_run: всё, кроме частоты и сегмента — они в config.json и dataset.
 LAST_RUN_KEYS = tuple(
@@ -130,6 +140,7 @@ LAST_RUN_CASTS = {
     "g_lr_multiplier": float,
     "g_grad_max_norm": float,
     "deterministic": bool,
+    "amp": bool,
 }
 
 
@@ -378,6 +389,17 @@ def _seed_on_start(model_name, seed):
     )
 
 
+def _amp_state(deterministic, amp):
+    """AMP и детерминизм взаимоисключающи: bfloat16 против полного float32.
+
+    При снятии детерминизма AMP снова доступен, но сам не включается —
+    включает его только пользователь.
+    """
+    if deterministic:
+        return gr.update(value=False, interactive=False, info=AMP_LOCKED_INFO)
+    return gr.update(value=amp, interactive=True, info=AMP_INFO)
+
+
 def _probe_state(model_name):
     """Поля набора по имени модели: подставляет зафиксированные и блокирует."""
     name = (model_name or "").strip()
@@ -505,6 +527,17 @@ def _restore_training_params(model_name, *current):
         updates["pretrain"] = gr.update(choices=choices, value=value)
     else:
         updates["sample_rate"] = gr.update()
+
+    # Программная подстановка не вызывает deterministic.change, поэтому
+    # блокировку AMP применяем здесь же, одним gr.update.
+    if params.get("deterministic", current["deterministic"]):
+        updates["amp"] = gr.update(value=False, interactive=False, info=AMP_LOCKED_INFO)
+    else:
+        updates["amp"] = gr.update(
+            value=params.get("amp", current["amp"]),
+            interactive=True,
+            info=AMP_INFO,
+        )
 
     return gr.update(open=False), *[updates[key] for key in TRAIN_PARAM_ORDER]
 
@@ -689,6 +722,7 @@ def _train_model(model_name, *values):
     g_lr_multiplier = params["g_lr_multiplier"]
     g_grad_max_norm = params["g_grad_max_norm"]
     deterministic = params["deterministic"]
+    amp = params["amp"]
 
     # Сохраняем параметры запуска для автоподстановки при продолжении
     _save_training_params(model_name, *values[:n])
@@ -756,6 +790,8 @@ def _train_model(model_name, *values):
         cmd += ["--seed", str(int(seed) if seed is not None else DEFAULT_SEED)]
     if deterministic:
         cmd.append("--deterministic")
+    if amp and not deterministic:
+        cmd.append("--amp")
     cmd += ["--probe", str(probe), "--probe_size", str(int(probe_size or 0))]
 
     notes, (resolved_g, resolved_d) = yield from _drain(
@@ -893,19 +929,26 @@ def training_tab():
                 scale=2,
             )
         with gr.Row(equal_height=True):
+            with gr.Column(scale=1):
+                amp = gr.Checkbox(
+                    False,
+                    label="Смешанная точность обучения (AMP)",
+                    info=AMP_INFO,
+                )
+                save_to_zip = gr.Checkbox(
+                    False,
+                    label="Собрать ZIP в конце",
+                    info="В конце обучения или при мягкой остановке собрать "
+                    "архив «имя_модели.zip»: веса последней сохранённой эпохи, индекс "
+                    "и speakers.txt. Готовый пакет для загрузки во вкладке «Модели».",
+                )
             save_precision = gr.Dropdown(
                 SAVE_PRECISION_CHOICES,
                 value=DEFAULT_SAVE_PRECISION,
                 label="Точность моделей",
                 info="float16 - половинная точность (размер .pth файлов уменьшается с ≈109,7 МБ до ≈54,9 МБ). "
-                "Само обучение всегда идёт в float32 - влияет только на размер сохраняемых весов.",
-            )
-            save_to_zip = gr.Checkbox(
-                False,
-                label="Собрать ZIP в конце",
-                info="В конце обучения или при мягкой остановке собрать "
-                "архив «имя_модели.zip»: веса последней сохранённой эпохи, индекс "
-                "и speakers.txt. Готовый пакет для загрузки во вкладке «Модели».",
+                "Влияет только на размер сохраняемых весов, а не на точность вычислений при обучении.",
+                scale=1,
             )
         with gr.Accordion("Стабилизация обучения", open=False):
             gr.Markdown(
@@ -1017,6 +1060,7 @@ def training_tab():
         "g_lr_multiplier": g_lr_multiplier,
         "g_grad_max_norm": g_grad_max_norm,
         "deterministic": deterministic,
+        "amp": amp,
     }
     param_components = [params[k] for k in TRAIN_PARAM_ORDER]
 
@@ -1053,6 +1097,13 @@ def training_tab():
         _refresh_pretrains,
         inputs=[sample_rate, pretrain],
         outputs=pretrain,
+        api_name=False,
+    )
+    # Детерминизм требует float32: AMP снимается и блокируется.
+    deterministic.change(
+        _amp_state,
+        inputs=[deterministic, amp],
+        outputs=amp,
         api_name=False,
     )
     slice_btn.click(

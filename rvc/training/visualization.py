@@ -99,70 +99,6 @@ def mel_spectrogram_similarity(y_hat_mel, y_mel):
     return mel_spec_similarity.clamp(0.0, 100.0)
 
 
-def _estimate_f0_autocorr(
-    wav, sample_rate, hop_length, f0_min=61.0, f0_max=2218.0, frame_ms=40.0
-):
-    """Быстрая оценка F0 через автокорреляцию для онлайн-метрики."""
-    wav = wav.squeeze(1) if wav.dim() == 3 else wav
-    original_device = wav.device
-
-    # FFT всегда на CPU: на CUDA cuFFT выделяет буферы мимо аллокатора PyTorch
-    # и при занятой VRAM падает с CUFFT_INTERNAL_ERROR; на MPS torch.fft нестабилен.
-    # Объём крошечный (сотни кадров) — на CPU миллисекунды; результат вернём на исходное устройство.
-    wav = wav.detach().float().cpu()
-
-    frame_length = int(sample_rate * frame_ms / 1000.0)
-    frame_length = max(frame_length, int(sample_rate / f0_min) * 2, hop_length * 2)
-    frame_length = min(frame_length, wav.size(-1))
-    if frame_length <= 4 or wav.size(-1) < frame_length:
-        return wav.new_zeros((wav.size(0), 1)).to(original_device)
-
-    # Центрируем кадры: кадр k должен описывать момент k*hop, как pitchf датасета
-    # (RMVPE считает мел с center=True). Без дополнения центр смещён на +20 мс.
-    # Нулями, а не reflect: краевые кадры получат низкий rms и будут отброшены.
-    pad = frame_length // 2
-    wav = F.pad(wav, (pad, pad))
-
-    frames = wav.unfold(-1, frame_length, hop_length)
-    frames = frames - frames.mean(dim=-1, keepdim=True)
-    window = torch.hann_window(frame_length, device=wav.device, dtype=wav.dtype)
-    frames = frames * window
-
-    rms = frames.pow(2).mean(dim=-1).sqrt()
-    n_fft = 1 << int(math.ceil(math.log2(frame_length * 2 - 1)))
-    spectrum = torch.fft.rfft(frames, n=n_fft)
-    autocorr = torch.fft.irfft(spectrum * spectrum.conj(), n=n_fft)[..., :frame_length]
-
-    min_lag = max(1, int(sample_rate / f0_max))
-    max_lag = min(frame_length - 1, int(sample_rate / f0_min))
-    if max_lag <= min_lag:
-        return wav.new_zeros(rms.shape).to(original_device)
-
-    peak_region = autocorr[..., min_lag : max_lag + 1]
-    peak_values, peak_indices = peak_region.max(dim=-1)
-
-    # Целый лаг квантует частоту с шагом f0^2/sr: на 2218 Гц это ~78 центов,
-    # на 500 Гц ~18. Парабола по трём отсчётам даёт дробный лаг и убирает
-    # этот шумовой пол измерителя.
-    idx = peak_indices.unsqueeze(-1)
-    last = peak_region.size(-1) - 1
-    left = peak_region.gather(-1, (idx - 1).clamp_min(0)).squeeze(-1)
-    right = peak_region.gather(-1, (idx + 1).clamp_max(last)).squeeze(-1)
-    # В вершине знаменатель неположительный; clamp_max страхует от деления на 0
-    denom = (left - 2.0 * peak_values + right).clamp_max(-1e-12)
-    delta = (0.5 * (left - right) / denom).clamp(-0.5, 0.5)
-    # На краях диапазона соседей нет — интерполировать нечего
-    inner = (peak_indices > 0) & (peak_indices < last)
-    delta = torch.where(inner, delta, torch.zeros_like(delta))
-
-    lag = (peak_indices + min_lag).float() + delta
-    f0 = sample_rate / lag.clamp_min(1.0)
-
-    periodicity = peak_values / autocorr[..., 0].clamp_min(1e-8)
-    voiced = (rms > 0.003) & (periodicity > 0.25)
-    return torch.where(voiced, f0, torch.zeros_like(f0)).to(original_device)
-
-
 def _slice_pitch(pitchf, ids_slice, segment_frames, device):
     """Берет тот же срез pitchf, что и аудио-сегмент для y_hat."""
     target = pitchf.unsqueeze(1)
@@ -177,10 +113,15 @@ def _slice_pitch(pitchf, ids_slice, segment_frames, device):
     return torch.cat(target_slices, dim=0).squeeze(1).to(device).float()
 
 
-def f0_cents_errors(y_hat, pitchf, ids_slice, sample_rate, hop_length, segment_frames):
-    """Ошибки F0 в центах по voiced-кадрам: 1D тензор или None, если их нет."""
-    fake_f0 = _estimate_f0_autocorr(y_hat, sample_rate, hop_length)
-    target_f0 = _slice_pitch(pitchf, ids_slice, segment_frames, fake_f0.device)
+def f0_cents_errors(fake_f0, pitchf, ids_slice, segment_frames):
+    """Ошибки F0 в центах по voiced-кадрам: 1D тензор или None, если их нет.
+
+    fake_f0 — питч сгенерированного аудио, измеренный тем же экстрактором,
+    что и цели датасета (RMVPE, сетка 10 мс). Измеритель живёт в train.py:
+    этот модуль — только математика и графики, без зависимостей от предикторов.
+    """
+    target_f0 = _slice_pitch(pitchf, ids_slice, segment_frames, pitchf.device)
+    fake_f0 = fake_f0.to(pitchf.device).float()
 
     frames = min(fake_f0.size(-1), target_f0.size(-1))
     fake_f0 = fake_f0[..., :frames]
@@ -197,21 +138,3 @@ def f0_cents_errors(y_hat, pitchf, ids_slice, sample_rate, hop_length, segment_f
         ),
     )
     return cents_error.clamp(max=2400.0)
-
-
-def f0_error_cents(y_hat, pitchf, ids_slice, sample_rate, hop_length, segment_frames):
-    """Ошибка F0 в центах: (среднее, медиана, число кадров).
-
-    Меньше = лучше. 100 cents = 1 полутон. Считается только на voiced кадрах,
-    где и y_hat, и target pitchf имеют ненулевой F0.
-
-    Медиана устойчива к единичным октавным промахам: если среднее заметно
-    больше медианы, метрику тянут выбросы, а не общий строй. Если сравнивать
-    нечего, возвращаем None — в графике будет пропуск, а не «катастрофа».
-    """
-    errors = f0_cents_errors(
-        y_hat, pitchf, ids_slice, sample_rate, hop_length, segment_frames
-    )
-    if errors is None:
-        return None, None, 0
-    return errors.mean(), errors.median(), int(errors.numel())

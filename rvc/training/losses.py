@@ -10,7 +10,9 @@ def feature_loss(fmap_r, fmap_g):
     loss = 0
     fm_per_disc = []
     for dr, dg in zip(fmap_r, fmap_g):
-        disc_loss = 2 * sum(torch.mean(torch.abs(rl - gl)) for rl, gl in zip(dr, dg))
+        disc_loss = 2 * sum(
+            torch.mean(torch.abs(rl.float() - gl.float())) for rl, gl in zip(dr, dg)
+        )
         loss += disc_loss
         fm_per_disc.append(disc_loss)
     return loss, fm_per_disc
@@ -61,6 +63,11 @@ def kl_loss(z_p, logs_q, m_p, logs_p, z_mask):
         z_mask (torch.Tensor): Mask for the latent variables [b, h, t_t].
 
     """
+    z_p = z_p.float()
+    logs_q = logs_q.float()
+    m_p = m_p.float()
+    logs_p = logs_p.float()
+    z_mask = z_mask.float()
     kl = logs_p - logs_q - 0.5 + 0.5 * ((z_p - m_p) ** 2) * torch.exp(-2 * logs_p)
     kl = (kl * z_mask).sum()
     loss = kl / z_mask.sum()

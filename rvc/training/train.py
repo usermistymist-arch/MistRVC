@@ -1,4 +1,5 @@
 import logging
+import math
 import os
 import random
 import sys
@@ -40,6 +41,7 @@ _disable_tensorflow()
 
 
 import argparse
+import contextlib
 import json
 from collections import defaultdict
 from random import randint
@@ -76,7 +78,7 @@ from rvc.training.utils.data_utils import (
     TextAudioCollateMultiNSFsid,
     TextAudioLoaderMultiNSFsid,
 )
-from rvc.training.utils.probe import dataset_info, setup_probe
+from rvc.training.utils.probe import dataset_info, read_meta, setup_probe
 from rvc.training.utils.train_utils import (
     HParams,
     extract_model,
@@ -149,6 +151,7 @@ def get_hparams():
     parser.add_argument("--g_grad_max_norm", type=float, default=0.0)
     parser.add_argument("--seed", type=int, default=None)
     parser.add_argument("--deterministic", action="store_true")
+    parser.add_argument("--amp", action="store_true")
     parser.add_argument(
         "--probe", type=str, choices=["fixed", "holdout"], default="fixed"
     )
@@ -228,6 +231,14 @@ def get_hparams():
     hparams.deterministic = args.deterministic
     if args.deterministic:
         os.environ["CUBLAS_WORKSPACE_CONFIG"] = ":4096:8"
+    # AMP и детерминированный режим взаимоисключающи: детерминизм только в float32.
+    hparams.amp = args.amp and not args.deterministic
+    if args.amp and args.deterministic:
+        print(
+            "Детерминированное обучение возможно только в полной точности float32 — "
+            "AMP отключён.",
+            flush=True,
+        )
     # Мягкая остановка: путь к файлу-флагу от кнопки «Завершить процесс»
     # (флаг ставит gradio_ui/jobs.py, переменную окружения задаёт _spawn).
     hparams.stop_file = os.environ.get("MISTRVC_STOP_FILE") or None
@@ -281,6 +292,10 @@ def get_hparams():
     print(
         f"{'Детерминированное обучение:':<30} "
         f"{'Да' if hparams.deterministic else 'Нет'}"
+    )
+    print(
+        f"{'Смешанная точность (AMP):':<30} "
+        f"{'bfloat16' if hparams.amp else 'Нет (float32)'}"
     )
     print(f"{'Проверочный набор:':<30} {probe_note}")
     print("=" * 70 + "\n")
@@ -430,6 +445,20 @@ def run(hps, rank, n_gpus, device, device_id):
                 )
         if torch.cuda.is_available():
             torch.cuda.set_device(device_id)
+
+        # bfloat16 поддерживается не всеми видеокартами (нативно — CUDA sm80+).
+        # Без поддержки AMP автоматически отключается, обучение идёт в float32.
+        if hps.amp and (
+            device.type != "cuda"
+            or not torch.cuda.is_bf16_supported(including_emulation=False)
+        ):
+            hps.amp = False
+            if rank == 0:
+                print(
+                    "Видеокарта не поддерживает bfloat16 — AMP отключён, "
+                    "обучение в полной точности float32.",
+                    flush=True,
+                )
 
         collate_fn = TextAudioCollateMultiNSFsid()
         train_dataset = TextAudioLoaderMultiNSFsid(hps.data)
@@ -661,6 +690,37 @@ _MEL_SCALE_GROUPS = {
 # Зерно проверочного набора: константа, чтобы замер был одинаковым каждую эпоху
 _PROBE_SEED = 0
 
+# Измеритель F0 зонда — тот же экстрактор, что породил цели датасета (RMVPE).
+# Автокорреляция на шёпоте/придыхании цеплялась за форманты и давала октавные
+# ошибки там, где цели и измерения RMVPE согласны. CPU: на CUDA cuDNN выделяет
+# рабочие буферы мимо аллокатора PyTorch и при занятой обучением VRAM падает;
+# объём зонда мал (~1 мин аудио). Создаётся при первом вызове внутри fork_rng
+# зонда — инициализация весов не сдвигает RNG обучения.
+_PROBE_RMVPE = None
+
+
+def _estimate_probe_f0(y_hat, sample_rate, f0_method):
+    """F0 сгенерированного аудио на сетке датасета (10 мс, 16 кГц), [B, frames].
+
+    Ресемпл scipy resample_poly — как в расширенном проходе RMVPE; отношения
+    частот целые (48/40/32 кГц -> 16 кГц).
+    """
+    global _PROBE_RMVPE
+    from scipy.signal import resample_poly
+
+    if _PROBE_RMVPE is None:
+        from rvc._library.predictors.f0 import RMVPEF0
+
+        _PROBE_RMVPE = RMVPEF0("cpu")
+    gcd = math.gcd(int(sample_rate), 16000)
+    up, down = 16000 // gcd, int(sample_rate) // gcd
+    rows = []
+    for wav in y_hat.detach().float().cpu().squeeze(1):
+        audio16 = resample_poly(wav.numpy(), up, down).astype(np.float32)
+        f0 = _PROBE_RMVPE.get_f0(audio16, 61, 2218, f0_method, extended=True)
+        rows.append(torch.from_numpy(np.asarray(f0, dtype=np.float32)))
+    return torch.stack(rows)
+
 
 def evaluate_probe(hps, net_g, eval_batches, device, device_id):
     """Метрики на фиксированном проверочном наборе.
@@ -670,6 +730,9 @@ def evaluate_probe(hps, net_g, eval_batches, device, device_id):
     ничего не читается. RNG форкается и сеется константой: шум генератора
     одинаков каждую эпоху, а поток случайности обучения не сдвигается.
     """
+    f0_method = read_meta(hps.model_dir).get("f0_method")
+    if f0_method not in ("rmvpe", "hpa-rmvpe"):
+        f0_method = "rmvpe"
     g_model = net_g.module if hasattr(net_g, "module") else net_g
     was_training = g_model.training
     was_randomized = g_model.randomized
@@ -725,13 +788,9 @@ def evaluate_probe(hps, net_g, eval_batches, device, device_id):
                 fake_mel = fake_mel[..., :frames]
                 l1_sum += (fake_mel - real_mel).abs().sum().item()
                 l1_num += real_mel.numel()
+                fake_f0 = _estimate_probe_f0(y_hat, hps.data.sample_rate, f0_method)
                 errors = f0_cents_errors(
-                    y_hat,
-                    pitchf,
-                    torch.zeros_like(spec_lengths),
-                    hps.data.sample_rate,
-                    hps.data.hop_length,
-                    frames,
+                    fake_f0, pitchf, torch.zeros_like(spec_lengths), frames
                 )
                 if errors is not None:
                     f0_parts.append(errors)
@@ -762,6 +821,31 @@ def evaluate_probe(hps, net_g, eval_batches, device, device_id):
         images["mel/probe/real"] = plot_spectrogram_to_numpy(first_mels[0], **mel_axes)
         images["mel/probe/fake"] = plot_spectrogram_to_numpy(first_mels[1], **mel_axes)
     return scalars, images
+
+
+def _autocast_ctx(hps):
+    """bf16-autocast для прямого прохода сетей.
+
+    AMP включается только на CUDA с нативным bfloat16 (проверка в run()),
+    поэтому device_type здесь всегда «cuda». Вне AMP — no-op контекст:
+    torch.autocast проверяет доступность device_type даже при enabled=False.
+    Мастер-веса, градиенты и оптимизатор остаются float32 — GradScaler для
+    bfloat16 не нужен (диапазон экспоненты как у float32).
+    """
+    if hps.amp:
+        return torch.autocast(device_type="cuda", dtype=torch.bfloat16)
+    return contextlib.nullcontext()
+
+
+def _fp32_ctx(hps):
+    """Явный float32 внутри autocast: мел — опорная величина главного лосса.
+
+    matmul входит в список autocast и увёл бы мел-банк в bfloat16 даже при
+    float32-входах, поэтому участок именно выключается, а не приводится.
+    """
+    if hps.amp:
+        return torch.autocast(device_type="cuda", dtype=torch.bfloat16, enabled=False)
+    return contextlib.nullcontext()
 
 
 def train_and_evaluate(
@@ -806,16 +890,19 @@ def train_and_evaluate(
             info = [tensor.to(device) for tensor in info]
 
         phone, phone_lengths, pitch, pitchf, spec, spec_lengths, wave, _, sid = info
-        model_output = net_g(
-            phone, phone_lengths, pitch, pitchf, spec, spec_lengths, sid
-        )
+        with _autocast_ctx(hps):
+            model_output = net_g(
+                phone, phone_lengths, pitch, pitchf, spec, spec_lengths, sid
+            )
         y_hat, ids_slice, _, z_mask, (_, z_p, m_p, logs_p, _, logs_q) = model_output
         wave = slice_segments(
             wave, ids_slice * hps.data.hop_length, hps.train.segment_size, dim=3
         )
 
-        # Discriminator loss
-        y_d_hat_r, y_d_hat_g, _, _ = net_d(wave, y_hat.detach())
+        # Discriminator loss. Backward — вне autocast (рекомендация PyTorch):
+        # лоссы приведены к float32 внутри losses.py.
+        with _autocast_ctx(hps):
+            y_d_hat_r, y_d_hat_g, _, _ = net_d(wave, y_hat.detach())
         loss_disc, r_losses, g_losses = discriminator_loss(
             y_d_hat_r, y_d_hat_g, d_label_smoothing=hps.d_label_smoothing
         )
@@ -841,8 +928,11 @@ def train_and_evaluate(
         d_score_g = torch.stack([dg.float().mean() for dg in y_d_hat_g]).mean()
 
         # Generator loss
-        _, y_d_hat_g, fmap_r, fmap_g = net_d(wave, y_hat)
-        loss_mel_raw, mel_per_scale = fn_mel_loss(wave, y_hat)
+        with _autocast_ctx(hps):
+            _, y_d_hat_g, fmap_r, fmap_g = net_d(wave, y_hat)
+        # Мел считаем в float32: опорная величина и главный лосс качества.
+        with _fp32_ctx(hps):
+            loss_mel_raw, mel_per_scale = fn_mel_loss(wave, y_hat)
         loss_mel = loss_mel_raw * hps.train.c_mel / 3.0
         mel_per_scale_scaled = [l * hps.train.c_mel / 3.0 for l in mel_per_scale]
         loss_kl = kl_loss(z_p, logs_q, m_p, logs_p, z_mask) * hps.train.c_kl

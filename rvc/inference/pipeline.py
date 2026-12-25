@@ -19,6 +19,17 @@ from rvc._library.predictors.f0 import (
 bh, ah = signal.butter(N=5, Wn=48, btype="high", fs=16000)
 
 
+def limit_peak(audio: np.ndarray, ceiling: float = 0.99) -> np.ndarray:
+    """Приводит пик к ceiling, если он выше; иначе возвращает сигнал как есть.
+
+    Экстракторы F0 и ContentVec ждут номинальный диапазон [-1, 1]: torchfcpe
+    прямо предупреждает о max > 1, а декодирование mp3/aac и фильтр Баттерворта
+    дают выбросы за него. В обучении тот же контроль делает norm_write.
+    """
+    peak = np.abs(audio).max() / ceiling
+    return audio / peak if peak > 1 else audio
+
+
 def load_faiss_index(file_index):
     """Читает индекс FAISS и его векторы; (None, None), если файла нет или он битый."""
     if not file_index or not os.path.exists(file_index):
@@ -272,7 +283,9 @@ class VC:
             index, big_npy = load_faiss_index(file_index)
 
         opt_ts = []
-        audio = signal.filtfilt(bh, ah, audio)
+        # Пик после фильтра может выйти за ±1: приводим к номинальному диапазону
+        # до анализа — F0 и ContentVec видят те же уровни, что и при обучении.
+        audio = limit_peak(signal.filtfilt(bh, ah, audio))
         audio_pad = np.pad(audio, (self.window // 2, self.window // 2), mode="reflect")
 
         if audio_pad.shape[0] > self.t_max:
@@ -373,9 +386,7 @@ class VC:
                 audio, self.sample_rate, audio_opt, self.tgt_sr, volume_envelope
             )
 
-        audio_max = np.abs(audio_opt).max() / 0.99
-        if audio_max > 1:
-            audio_opt /= audio_max
+        audio_opt = limit_peak(audio_opt)
 
         del sid, pitch_tensor, pitchf_tensor
         if torch.cuda.is_available():

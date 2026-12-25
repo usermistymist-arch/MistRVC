@@ -141,6 +141,49 @@ jobs:
         print("silence round-trip OK")
         PY
 
+    - name: Unit test pipeline peak limiting
+      run: |
+        python3 - <<'PY'
+        """Сигнал на входе и выходе конвейера остаётся в номинальном диапазоне.
+
+        Декодирование mp3 и фильтр Баттерворта дают выбросы за ±1, из-за чего
+        torchfcpe печатал предупреждение на каждом из 5 TTA-проходов.
+        limit_peak приводит пик к 0.99 и не трогает сигнал, который и так в норме.
+        """
+        import numpy as np
+        from scipy import signal
+
+        from rvc.inference.pipeline import ah, bh, limit_peak
+
+        sr = 16000
+        t = np.arange(sr) / sr
+        tone = np.sin(2 * np.pi * 220 * t).astype(np.float32)
+
+        # Тихий сигнал не меняется вообще (тот же объект, без копии).
+        quiet = (tone * 0.2).astype(np.float32)
+        assert limit_peak(quiet) is quiet
+
+        # Громкий: пик ровно 0.99, форма, длина и dtype сохранены.
+        loud = (tone * 1.1228).astype(np.float32)
+        out = limit_peak(loud)
+        assert out.shape == loud.shape and out.dtype == loud.dtype
+        assert abs(float(np.abs(out).max()) - 0.99) < 1e-6, np.abs(out).max()
+        assert np.allclose(out / 0.99, tone, atol=1e-6)
+
+        # Отрицательный пик больше положительного — учитывается по модулю.
+        asym = np.array([0.1, -1.5, 0.2], dtype=np.float32)
+        assert abs(float(np.abs(limit_peak(asym)).max()) - 0.99) < 1e-6
+
+        # Реальный случай CI: выброс после фильтра Баттерворта гасится.
+        filtered = signal.filtfilt(bh, ah, loud)
+        assert np.abs(limit_peak(filtered)).max() <= 0.99 + 1e-6
+
+        # Идемпотентность: повторно нормализовать нечего.
+        once = limit_peak(loud)
+        assert np.array_equal(limit_peak(once), once)
+        print("pipeline peak limiting OK")
+        PY
+
     - name: Index step smoke test (synthetic features, Faiss + KMeans)
       run: |
         python3 - <<'PY'
@@ -407,6 +450,7 @@ jobs:
                 "g_lr_multiplier": 1.0,
                 "g_grad_max_norm": 500.0,
                 "deterministic": True,
+                "amp": True,
             }
             trn._save_training_params(name, *[values[k] for k in order])
             meta = read_meta(str(exp))
@@ -427,6 +471,27 @@ jobs:
             for key, want in expected.items():
                 assert loaded.get(key) == want, (key, loaded.get(key), want)
             assert "pretrain_g" not in loaded and "pretrain_d" not in loaded
+
+            # --- AMP: блокировка при детерминизме, восстановление из last_run ---
+            assert last_run["amp"] is True
+            locked = trn._amp_state(True, True)
+            assert locked["value"] is False and locked["interactive"] is False
+            assert locked["info"] == trn.AMP_LOCKED_INFO
+            free = trn._amp_state(False, False)
+            assert free["value"] is False and free["interactive"] is True
+            assert free["info"] == trn.AMP_INFO
+            # Программная подстановка не вызывает deterministic.change:
+            # детерминированная модель восстанавливается с выключенным AMP.
+            restored = trn._restore_training_params(name, *[values[k] for k in order])
+            amp_update = restored[1 + order.index("amp")]
+            assert amp_update["value"] is False and amp_update["interactive"] is False
+            exp_amp = Path(tmp) / "ampfree"
+            (exp_amp / "data").mkdir(parents=True)
+            update_meta(str(exp_amp), last_run={"deterministic": False, "amp": True})
+            restored = trn._restore_training_params("ampfree", *[values[k] for k in order])
+            amp_update = restored[1 + order.index("amp")]
+            assert amp_update["value"] is True and amp_update["interactive"] is True
+            assert amp_update["info"] == trn.AMP_INFO
 
             # --- Миграция save_half -> save_precision ---
             for sub, old, want in (("mig_true", True, "half"), ("mig_false", False, "full")):
@@ -966,6 +1031,66 @@ jobs:
         print("F0 quantization invariant OK")
         PY
 
+    - name: Unit test probe F0 measurement (RMVPE measurer, cents math)
+      run: |
+        python3 - <<'PY'
+        """Зонд измеряет F0 тем же экстрактором, что породил цели датасета.
+
+        f0_cents_errors — чистая математика: центы, кламп 2400, voiced-маска
+        с обеих сторон, срез pitchf по ids_slice с паддингом, обрезка по
+        короткому ряду. _estimate_probe_f0 — ресемпл 48/40/32 кГц -> 16 кГц
+        и вызов RMVPE с extended=True; модель подменяется стабом.
+        """
+        import numpy as np
+        import torch
+
+        from rvc.training import train as trn
+        from rvc.training.visualization import f0_cents_errors
+
+        # --- Математика центов ---
+        pitchf = torch.tensor([[100.0, 200.0, 0.0, 400.0]])
+        fake = torch.tensor([[100.0, 400.0, 300.0, 100.0]])
+        ids = torch.tensor([0])
+        err = f0_cents_errors(fake, pitchf, ids, 4)
+        assert err is not None
+        # кадр 0: точно; кадр 1: октава вверх = 1200; кадр 3: 2 октавы = кламп 2400
+        assert torch.allclose(err, torch.tensor([0.0, 1200.0, 2400.0]), atol=1e-3), err
+        # Глухие кадры исключаются с обеих сторон; нет voiced -> None.
+        assert f0_cents_errors(torch.zeros(1, 4), pitchf, ids, 4) is None
+        assert f0_cents_errors(fake, torch.zeros(1, 4), ids, 4) is None
+        # Срез по ids_slice + паддинг нулями: voiced только первый кадр.
+        short = torch.tensor([[100.0, 200.0, 0.0]])
+        e = f0_cents_errors(torch.full((1, 4), 200.0), short, torch.tensor([1]), 4)
+        assert e is not None and e.numel() == 1 and abs(e.item()) < 1e-3, e
+        # Лишние кадры измерителя обрезаются по длине цели.
+        e = f0_cents_errors(torch.full((1, 6), 100.0), pitchf, ids, 4)
+        assert e is not None and e.numel() == 3, e
+
+        # --- Измеритель: ресемпл и параметры вызова RMVPE ---
+        class StubRMVPE:
+            def __init__(self):
+                self.calls = []
+
+            def get_f0(self, audio, f0_min, f0_max, method, extended=False):
+                self.calls.append((len(audio), f0_min, f0_max, method, extended))
+                return np.full(1 + len(audio) // 160, 220.0, dtype=np.float32)
+
+        stub = StubRMVPE()
+        trn._PROBE_RMVPE = stub
+        for sr in (32000, 40000, 48000):
+            y_hat = torch.zeros(2, 1, sr, requires_grad=True)
+            out = trn._estimate_probe_f0(y_hat, sr, "rmvpe")
+            # 1 с аудио -> 16000 сэмплов -> сетка 10 мс: 101 кадр, батч из 2
+            assert out.shape == (2, 101), (sr, out.shape)
+            assert stub.calls[-1] == (16000, 61, 2218, "rmvpe", True), stub.calls[-1]
+        assert not out.requires_grad
+        trn._estimate_probe_f0(torch.zeros(1, 1, 48000), 48000, "hpa-rmvpe")
+        assert stub.calls[-1][3] == "hpa-rmvpe"
+        trn._PROBE_RMVPE = None
+
+        print("probe F0 measurement OK")
+        PY
+
     - name: Install RVC models
       run: |
         python3 -m rvc.inference.modules.model_manager "https://huggingface.co/user-misty-mist/MistRVC_resources/resolve/main/tests/Victor_Tsoi.zip?download=true" "Tsoi"
@@ -984,9 +1109,16 @@ jobs:
         python3 -m rvc.inference.infer_cli rvc --input_path "audio/test.mp3" --rvc_model "Tsoi" --f0_method "rmvpe" --f0_min 62 --f0_max 1108 --rvc_pitch -6 --protect 0.5 --index_rate 0 --volume_envelope 1 --output_format "mp3"
 
     - name: Run rvc script (fcpe, TTA-ансамбль, свой шаблон имени, wav)
+      shell: bash
       run: |
         ls -la models/RVC_models/Tsoi
-        python3 -m rvc.inference.infer_cli rvc --input_path "audio/test.mp3" --rvc_model "Tsoi" --f0_method "fcpe" --rvc_pitch 5 --volume_envelope 0 --output_format "wav" --speaker_name "CI" --filename_template "{AUDIO_NAME}_{MODEL}{_}{SPEAKER}_{PITCH_SHIFT}"
+        python3 -m rvc.inference.infer_cli rvc --input_path "audio/test.mp3" --rvc_model "Tsoi" --f0_method "fcpe" --rvc_pitch 5 --volume_envelope 0 --output_format "wav" --speaker_name "CI" --filename_template "{AUDIO_NAME}_{MODEL}{_}{SPEAKER}_{PITCH_SHIFT}" | tee fcpe.log
+        # Вход F0 в номинальном диапазоне: torchfcpe не предупреждает ни на
+        # одном из 5 TTA-проходов. shell: bash включает pipefail — код ошибки CLI не теряется за tee.
+        if grep -q "error with torchfcpe" fcpe.log; then
+          echo "torchfcpe снова жалуется на амплитуду входа" >&2
+          exit 1
+        fi
 
     - name: Run rvc script (crepe-tiny, protect 0, ogg)
       run: |

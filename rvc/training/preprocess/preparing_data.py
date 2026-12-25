@@ -28,11 +28,12 @@ from assets.paths import EMBEDDER_PATH, MUTE_DIR
 from rvc._library.audio import load_audio
 from rvc._library.embedders.fairseq import load_model
 from rvc._library.predictors.f0 import RMVPEF0
+from rvc.training.utils.probe import update_meta
 
 exp_dir = str(
     sys.argv[1]
 )  # Директория с данными, подготовленными скриптом `preprocess.py`
-f0_method = str(sys.argv[2])  # Метод извлечения F0 / rmvpe, rmvpe+, hpa-rmvpe
+f0_method = str(sys.argv[2])  # Метод извлечения F0 / rmvpe, hpa-rmvpe
 sample_rate = int(sys.argv[3])  # Частота дискретизации для генерации filelist.txt
 include_mutes = int(
     sys.argv[4]
@@ -342,6 +343,10 @@ if __name__ == "__main__":
     try:
         preprocessor = DataPreprocessor()
         preprocessor.process_files()
+
+        # Метод, которым извлечён F0 датасета: зонд обучения измеряет питч
+        # тем же экстрактором (train.py: evaluate_probe).
+        update_meta(exp_dir, f0_method=f0_method)
 
         generate_filelist(exp_dir, sample_rate, include_mutes)
     except Exception as e:
