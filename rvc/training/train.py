@@ -692,18 +692,20 @@ _PROBE_SEED = 0
 
 # Измеритель F0 зонда — тот же экстрактор, что породил цели датасета (RMVPE).
 # Автокорреляция на шёпоте/придыхании цеплялась за форманты и давала октавные
-# ошибки там, где цели и измерения RMVPE согласны. CPU: на CUDA cuDNN выделяет
-# рабочие буферы мимо аллокатора PyTorch и при занятой обучением VRAM падает;
-# объём зонда мал (~1 мин аудио). Создаётся при первом вызове внутри fork_rng
-# зонда — инициализация весов не сдвигает RNG обучения.
+# ошибки там, где цели и измерения RMVPE согласны. Устройство — то же, где
+# идёт обучение: свёртки RMVPE на GPU занимают доли секунды против десятков
+# секунд на CPU. Создаётся при первом вызове внутри fork_rng зонда —
+# инициализация весов не сдвигает RNG обучения.
 _PROBE_RMVPE = None
 
 
-def _estimate_probe_f0(y_hat, sample_rate, f0_method):
+def _estimate_probe_f0(y_hat, sample_rate, f0_method, device):
     """F0 сгенерированного аудио на сетке датасета (10 мс, 16 кГц), [B, frames].
 
     Ресемпл scipy resample_poly — как в расширенном проходе RMVPE; отношения
-    частот целые (48/40/32 кГц -> 16 кГц).
+    частот целые (48/40/32 кГц -> 16 кГц). Сам замер идёт на устройстве
+    обучения: там уже лежат веса и y_hat, а свёртки RMVPE на GPU дешевле
+    хостовых на порядок.
     """
     global _PROBE_RMVPE
     from scipy.signal import resample_poly
@@ -711,7 +713,7 @@ def _estimate_probe_f0(y_hat, sample_rate, f0_method):
     if _PROBE_RMVPE is None:
         from rvc._library.predictors.f0 import RMVPEF0
 
-        _PROBE_RMVPE = RMVPEF0("cpu")
+        _PROBE_RMVPE = RMVPEF0(device)
     gcd = math.gcd(int(sample_rate), 16000)
     up, down = 16000 // gcd, int(sample_rate) // gcd
     rows = []
@@ -743,6 +745,9 @@ def evaluate_probe(hps, net_g, eval_batches, device, device_id):
     f0_parts = []
     first_mels = None
     rng_devices = [device_id] if device.type == "cuda" else []
+    probe_device = (
+        torch.device(f"cuda:{device_id}") if device.type == "cuda" else device
+    )
     try:
         with torch.no_grad(), torch.random.fork_rng(devices=rng_devices):
             torch.manual_seed(_PROBE_SEED)
@@ -788,7 +793,9 @@ def evaluate_probe(hps, net_g, eval_batches, device, device_id):
                 fake_mel = fake_mel[..., :frames]
                 l1_sum += (fake_mel - real_mel).abs().sum().item()
                 l1_num += real_mel.numel()
-                fake_f0 = _estimate_probe_f0(y_hat, hps.data.sample_rate, f0_method)
+                fake_f0 = _estimate_probe_f0(
+                    y_hat, hps.data.sample_rate, f0_method, probe_device
+                )
                 errors = f0_cents_errors(
                     fake_f0, pitchf, torch.zeros_like(spec_lengths), frames
                 )

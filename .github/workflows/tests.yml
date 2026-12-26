@@ -1079,14 +1079,39 @@ jobs:
         trn._PROBE_RMVPE = stub
         for sr in (32000, 40000, 48000):
             y_hat = torch.zeros(2, 1, sr, requires_grad=True)
-            out = trn._estimate_probe_f0(y_hat, sr, "rmvpe")
+            out = trn._estimate_probe_f0(y_hat, sr, "rmvpe", torch.device("cpu"))
             # 1 с аудио -> 16000 сэмплов -> сетка 10 мс: 101 кадр, батч из 2
             assert out.shape == (2, 101), (sr, out.shape)
             assert stub.calls[-1] == (16000, 61, 2218, "rmvpe", True), stub.calls[-1]
         assert not out.requires_grad
-        trn._estimate_probe_f0(torch.zeros(1, 1, 48000), 48000, "hpa-rmvpe")
+        trn._estimate_probe_f0(
+            torch.zeros(1, 1, 48000), 48000, "hpa-rmvpe", torch.device("cpu")
+        )
         assert stub.calls[-1][3] == "hpa-rmvpe"
+
+        # Измеритель создаётся на устройстве зонда, а не на CPU.
+        import rvc._library.predictors.f0 as f0mod
+
+        made = []
+
+        class FakeRMVPEF0:
+            def __init__(self, device):
+                made.append(device)
+
+            def get_f0(self, audio, f0_min, f0_max, method, extended=False):
+                return np.full(1 + len(audio) // 160, 220.0, dtype=np.float32)
+
+        real_cls = f0mod.RMVPEF0
+        f0mod.RMVPEF0 = FakeRMVPEF0
         trn._PROBE_RMVPE = None
+        try:
+            trn._estimate_probe_f0(
+                torch.zeros(1, 1, 16000), 16000, "rmvpe", torch.device("cuda:0")
+            )
+            assert made == [torch.device("cuda:0")], made
+        finally:
+            f0mod.RMVPEF0 = real_cls
+            trn._PROBE_RMVPE = None
 
         print("probe F0 measurement OK")
         PY
