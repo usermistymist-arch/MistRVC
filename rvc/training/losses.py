@@ -10,9 +10,7 @@ def feature_loss(fmap_r, fmap_g):
     loss = 0
     fm_per_disc = []
     for dr, dg in zip(fmap_r, fmap_g):
-        disc_loss = 2 * sum(
-            torch.mean(torch.abs(rl.float() - gl.float())) for rl, gl in zip(dr, dg)
-        )
+        disc_loss = 2 * sum(torch.abs(rl - gl).mean().float() for rl, gl in zip(dr, dg))
         loss += disc_loss
         fm_per_disc.append(disc_loss)
     return loss, fm_per_disc
@@ -30,8 +28,8 @@ def discriminator_loss(
     r_losses = []
     g_losses = []
     for dr, dg in zip(disc_real_outputs, disc_generated_outputs):
-        r_loss = torch.mean((1.0 - d_label_smoothing - dr.float()) ** 2)
-        g_loss = torch.mean((0.0 + d_label_smoothing - dg.float()) ** 2)
+        r_loss = ((1.0 - d_label_smoothing - dr) ** 2).mean().float()
+        g_loss = ((0.0 + d_label_smoothing - dg) ** 2).mean().float()
         loss += r_loss + g_loss
         r_losses.append(r_loss)
         g_losses.append(g_loss)
@@ -47,7 +45,7 @@ def generator_loss(disc_outputs):
     """
     loss = 0
     for dg in disc_outputs:
-        l = torch.mean((1 - dg.float()) ** 2)
+        l = ((1 - dg) ** 2).mean().float()
         loss += l
     return loss
 

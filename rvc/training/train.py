@@ -890,6 +890,8 @@ def train_and_evaluate(
         file=sys.stdout,
     )
     epoch_start = ttime()
+    if device.type == "cuda":
+        torch.cuda.reset_peak_memory_stats(device_id)
     for _, info in enumerate(train_loader):
         if device.type == "cuda":
             info = [tensor.cuda(device_id, non_blocking=True) for tensor in info]
@@ -1034,6 +1036,12 @@ def train_and_evaluate(
             "learning rate/G": optim_g.param_groups[0]["lr"],
             "learning rate/D": optim_d.param_groups[0]["lr"],
             "time/epoch_sec": epoch_seconds,
+            "time/step_ms": epoch_seconds / max(1, len(train_loader)) * 1000.0,
+            "mem/vram_peak_mb": (
+                torch.cuda.max_memory_allocated(device_id) / 2**20
+                if device.type == "cuda"
+                else 0.0
+            ),
         }
         image_dict = {}
         if eval_batches is not None:
