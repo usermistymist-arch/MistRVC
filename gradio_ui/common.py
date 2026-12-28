@@ -4,13 +4,39 @@ import os
 from collections import OrderedDict
 
 import gradio as gr
+from gradio.themes.utils import colors
 
 from assets.natural_sort import natural_key
 from assets.paths import LOADED_AUDIO_DIR, RVC_MODELS_DIR
-from gradio_ui.settings import filename_template_accordion
+from gradio_ui.settings import (
+    DEFAULT_SETTINGS,
+    filename_template_accordion,
+    load_settings,
+)
 
 OUTPUT_FORMATS = ["wav", "flac", "mp3", "ogg", "m4a"]
 F0_METHODS = ["hpa-rmvpe", "rmvpe", "fcpe", "crepe", "crepe-tiny"]
+# Gradio 6 по умолчанию показывает у плееров ещё и «поделиться»: вне HF Spaces
+# кнопка падает с ошибкой, поэтому кнопки задаём явно у каждого gr.Audio.
+# Входное аудио пользователь только что загрузил сам — скачивать его назад
+# незачем. Именно пустой список: None вернул бы кнопки по умолчанию.
+INPUT_AUDIO_BUTTONS = []
+# Результат создан на сервере — его нужно уметь скачать.
+OUTPUT_AUDIO_BUTTONS = ["download"]
+
+
+def audio_waveform_options() -> dict:
+    """Прогресс и обрезка волны — цветом темы (c500 = цвет primary-кнопок).
+
+    Gradio 6 красит их в darkorange независимо от темы. Цвет темы, как и сама
+    тема, применяется после перезапуска — читаем сохранённое значение.
+    """
+    name = load_settings().get("theme_color", DEFAULT_SETTINGS["theme_color"])
+    palette = getattr(colors, name, colors.teal)
+    return {
+        "waveform_progress_color": palette.c500,
+        "trim_region_color": palette.c500,
+    }
 
 
 def list_rvc_models() -> list:
@@ -119,7 +145,13 @@ def wire_checkbox_visibility(checkbox, target):
 
 
 def process_file_upload(file):
-    return file, gr.update(value=file)
+    """Путь загруженного аудио для поля «Путь к файлу».
+
+    Само аудио не перезаписываем: .change срабатывает и на программную
+    установку значения, поэтому возврат в тот же компонент зацикливает
+    загрузку — плеер пересоздаётся по кругу.
+    """
+    return file
 
 
 def swap_visibility():

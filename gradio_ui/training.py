@@ -1034,7 +1034,7 @@ def training_tab():
         stop_status = gr.Markdown("")
 
     with gr.Group():
-        log = gr.Textbox(label="Журнал", lines=24, max_lines=24)
+        log = gr.Textbox(label="Журнал", lines=24, max_lines=24, elem_id="mistrvc-log")
 
         step_buttons = [slice_btn, extract_btn, index_btn]
 

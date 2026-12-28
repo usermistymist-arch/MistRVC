@@ -1,0 +1,9 @@
+# PolUVR 1.11.0 пинит gradio<=5.35.0, но gradio нужен только его собственному
+# интерфейсу (PolUVR.utils.app), который MistRVC не использует: вкладка PolUVR
+# работает через PolUVR.separator.Separator и UVR_resources, не импортирующие
+# gradio. Форсируем gradio 6 поверх этого пина.
+# Применяется через `uv pip install --override overrides.txt` (pip так не умеет).
+# ВАЖНО: uv-override подменяет и прямое требование из requirements.txt, поэтому
+# версия здесь обязана совпадать с пином gradio в requirements.txt: расхождение
+# не упадёт на резолве, а тихо поставит версию отсюда.
+gradio==6.34.0

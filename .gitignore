@@ -36,6 +36,7 @@ models/loaded_audio/
 !requirements.txt
 !METRICS_GUIDE.txt
 !constraints.txt
+!overrides.txt
 *.ipynb_checkpoints
 **/.ipynb_checkpoints/
 .DS_Store

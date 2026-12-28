@@ -23,7 +23,12 @@ from UVR_resources import (
     DEMUCS_v4_MODELS,
 )
 
-from gradio_ui.common import wire_checkbox_visibility
+from gradio_ui.common import (
+    INPUT_AUDIO_BUTTONS,
+    OUTPUT_AUDIO_BUTTONS,
+    audio_waveform_options,
+    wire_checkbox_visibility,
+)
 
 DEVICE = "cuda" if torch.cuda.is_available() else "cpu"
 USE_AUTOCAST = DEVICE == "cuda"
@@ -265,11 +270,18 @@ def uvr_tab(models_dir: str, output_dir: str):
         )
         output_format = gr.Dropdown(FORMATS, value="wav", label="Формат", scale=1)
 
-    input_audio = gr.Audio(label="Исходное аудио", type="filepath")
+    input_audio = gr.Audio(
+        label="Входное аудио",
+        type="filepath",
+        buttons=INPUT_AUDIO_BUTTONS,
+        waveform_options=audio_waveform_options(),
+    )
 
     with gr.Accordion("Параметры", open=False):
         with gr.Row():
-            batch_size = gr.Slider(minimum=1, maximum=16, step=1, value=1, label="Батч")
+            batch_size = gr.Slider(
+                minimum=1, maximum=16, step=1, value=16, label="Батч"
+            )
             norm_threshold = gr.Slider(
                 minimum=0.1, maximum=1, step=0.1, value=0.9, label="Нормализация"
             )
@@ -361,7 +373,7 @@ def uvr_tab(models_dir: str, output_dir: str):
                     minimum=0.001,
                     maximum=0.999,
                     step=0.001,
-                    value=0.25,
+                    value=0.9,
                     label="Перекрытие",
                 )
                 demucs_shifts = gr.Slider(
@@ -385,10 +397,22 @@ def uvr_tab(models_dir: str, output_dir: str):
         for pair in range(0, 6, 2):
             with gr.Row():
                 stems.append(
-                    gr.Audio(visible=False, interactive=False, label=f"Стем {pair + 1}")
+                    gr.Audio(
+                        visible=False,
+                        interactive=False,
+                        label=f"Стем {pair + 1}",
+                        buttons=OUTPUT_AUDIO_BUTTONS,
+                        waveform_options=audio_waveform_options(),
+                    )
                 )
                 stems.append(
-                    gr.Audio(visible=False, interactive=False, label=f"Стем {pair + 2}")
+                    gr.Audio(
+                        visible=False,
+                        interactive=False,
+                        label=f"Стем {pair + 2}",
+                        buttons=OUTPUT_AUDIO_BUTTONS,
+                        waveform_options=audio_waveform_options(),
+                    )
                 )
 
     groups = [roformer_group, mdxc_group, mdx_group, vr_group, demucs_group]

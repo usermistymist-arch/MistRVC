@@ -49,7 +49,7 @@ traceback.print_exc = _quiet_print_exc
 
 from assets.model_installer import check_and_install_models
 from assets.notebook_check import colab_check, kaggle_check
-from assets.paths import UVR_MODELS_DIR, UVR_OUTPUT_DIR
+from assets.paths import PROJECT_ROOT, UVR_MODELS_DIR, UVR_OUTPUT_DIR
 from assets.update_check import check_for_updates
 from assets.version import __version__, __version_info__
 from gradio_ui.cheats import style_slot
@@ -58,6 +58,42 @@ from gradio_ui.inference import conversion_tab
 from gradio_ui.jobs import busy, stop_task, watch_job
 from gradio_ui.tools import tools_tab
 from gradio_ui.training import refresh_trained_models, training_tab
+
+
+def _check_gradio_version() -> None:
+    """Gradio в окружении должен быть того же мажора, что в requirements.txt.
+
+    Самообновление меняет только файлы проекта: зависимости остаются старыми,
+    и после смены мажора компоненты падают с TypeError без внятной причины.
+    """
+    requirements = os.path.join(PROJECT_ROOT, "requirements.txt")
+    pin = ""
+    try:
+        with open(requirements, encoding="utf-8") as handle:
+            for line in handle:
+                if line.startswith("gradio=="):
+                    pin = line.strip().split("==", 1)[1]
+                    break
+    except OSError:
+        return
+    installed = gr.__version__
+    if not pin or installed.split(".")[0] == pin.split(".")[0]:
+        return
+    if colab_check() or kaggle_check():
+        hint = "перезапустите ячейку установки в ноутбуке"
+    elif sys.platform == "win32":
+        hint = "запустите install-MistRVC.bat"
+    else:
+        hint = "запустите ./install-MistRVC.sh"
+    print(
+        f"[X] Установлен Gradio {installed}, проекту нужен {pin}: {hint}, "
+        "затем снова лаунчер.",
+        flush=True,
+    )
+    sys.exit(1)
+
+
+_check_gradio_version()
 
 # Constants
 DEFAULT_SERVER_NAME = "127.0.0.1"
@@ -75,6 +111,9 @@ html,body{overflow-anchor:none !important}
 .tab-container{justify-content:flex-start !important;overflow-x:auto !important;max-width:100% !important}
 .tab-container>button{flex-shrink:0 !important}
 }
+/* Gradio 6 рисует info чекбокса под ним (в 5.x был над). Переворачиваем
+   порядок детей блока: описание сверху, чекбокс под ним — как раньше. */
+div:has(> .checkbox-container):has(> .info-text){display:flex !important;flex-direction:column-reverse !important}
 .update-banner{background:#fff3cd;border:1px solid #ffc107;color:#664d03;border-radius:8px;padding:10px 14px;margin:0 0 12px;text-align:center;font-size:14px}
 .update-banner,.update-banner b,.update-banner strong,.update-banner a{color:#664d03 !important}
 """
@@ -135,6 +174,42 @@ SCROLL_TOP_JS = """() => {
     });
 }"""
 
+# Журнал обучения: Gradio прокручивает Textbox к концу, только если поле уже
+# стоит у конца, а при переподключении первое же значение — весь накопленный
+# журнал, и поле остаётся наверху. Держим прокрутку у конца сами, пока
+# пользователь не отлистал вверх. 300 мс — шаг обновления журнала (jobs.py).
+LOG_AUTOSCROLL_JS = """() => {
+    const find = () => {
+        const app = document.querySelector("gradio-app");
+        const root = app && app.shadowRoot ? app.shadowRoot : document;
+        return root.querySelector("#mistrvc-log textarea");
+    };
+    let box = null;
+    let seen = "";
+    let follow = true;
+    const onScroll = () => {
+        follow = box.scrollHeight - box.scrollTop - box.clientHeight < 40;
+    };
+    setInterval(() => {
+        if (document.hidden) return;
+        const el = find();
+        if (!el) return;
+        if (el !== box) {
+            box = el;
+            seen = "";
+            follow = true;
+            box.addEventListener("scroll", onScroll, { passive: true });
+        }
+        // Невидимое поле (вкладка свёрнута): прокрутим, когда станет видимым.
+        if (!box.clientHeight || box.value === seen) return;
+        seen = box.value;
+        if (follow) box.scrollTop = box.scrollHeight;
+    }, 300);
+}"""
+
+# Gradio принимает один js-скрипт, поэтому запускаем оба по очереди.
+APP_JS = f"() => {{ ({SCROLL_TOP_JS})(); ({LOG_AUTOSCROLL_JS})(); }}"
+
 RUN_FROM_JUPYTER_NOTEBOOKS = colab_check() or kaggle_check()
 
 
@@ -169,21 +244,20 @@ def get_title() -> str:
 settings = load_settings()
 theme_color = settings.get("theme_color", DEFAULT_SETTINGS["theme_color"])
 
+# Тема, CSS и JS передаются в launch(): в Gradio 6 конструктор Blocks
+# помечает их как перенесённые и печатает предупреждение.
+APP_THEME = gr.themes.Soft(
+    primary_hue=theme_color,
+    secondary_hue="slate",
+    neutral_hue="neutral",
+    spacing_size="sm",
+    radius_size="lg",
+)
+
 # Проверка обновлений форка при запуске (в оффлайне пропускается).
 _new_version = None if is_offline_mode() else check_for_updates()
 
-with gr.Blocks(
-    title=get_title(),
-    css=APP_CSS,
-    js=SCROLL_TOP_JS,
-    theme=gr.themes.Soft(
-        primary_hue=theme_color,
-        secondary_hue="slate",
-        neutral_hue="neutral",
-        spacing_size="sm",
-        radius_size="lg",
-    ),
-) as MistRVC:
+with gr.Blocks(title=get_title()) as MistRVC:
     # Слот под CSS чит-кодов: создаётся до вкладок, чтобы события могли его обновлять.
     style_slot()
     if _new_version:
@@ -232,6 +306,9 @@ with gr.Blocks(
 
 def launch_gradio(server_name: str, server_port: int) -> None:
     MistRVC.launch(
+        theme=APP_THEME,
+        css=APP_CSS,
+        js=APP_JS,
         favicon_path="assets/logo.ico",
         inbrowser=not RUN_FROM_JUPYTER_NOTEBOOKS,
         share=RUN_FROM_JUPYTER_NOTEBOOKS and ("--no-share" not in sys.argv),
@@ -353,7 +430,7 @@ if __name__ == "__main__":
     # Красивый вывод версии: ширина рамки подстраивается под содержимое
     banner_lines = [f"MistRVC v{__version__}"]
     if __version_info__["is_prerelease"]:
-        banner_lines.append("[!] Pre-release версия")
+        banner_lines.append("Work In Progress")
     banner_width = max(len(line) for line in banner_lines) + 4
     print(f"\n╔{'═' * banner_width}╗")
     for banner_line in banner_lines:

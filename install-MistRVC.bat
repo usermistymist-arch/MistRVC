@@ -95,22 +95,24 @@ if not "!NVIDIA_GPUS!"=="0" set "TORCH_BACKEND=cu128"
 
 echo  PyTorch: %TORCH_BACKEND%
 
-"%ENV_DIR%\python.exe" -m pip install --no-warn-script-location --upgrade pip "setuptools<82"
+rem uv вместо pip: только он умеет --override, которым обходится
+rem жёсткий пин gradio у PolUVR (см. overrides.txt).
+"%ENV_DIR%\python.exe" -m pip install --no-warn-script-location --upgrade pip "setuptools<82" uv
 if errorlevel 1 exit /b 1
 
 if /i "%TORCH_BACKEND%"=="cpu" (
     echo Installing PyTorch ^(CPU^)...
-        "%ENV_DIR%\python.exe" -m pip install --no-warn-script-location torch==2.11 torchaudio==2.11 torchvision==0.26 --index-url https://download.pytorch.org/whl/cpu
+        "%ENV_DIR%\python.exe" -m uv pip install --python "%ENV_DIR%\python.exe" torch==2.11 torchaudio==2.11 torchvision==0.26 --index-url https://download.pytorch.org/whl/cpu
 ) else (
     echo Installing PyTorch ^(CUDA^)...
-        "%ENV_DIR%\python.exe" -m pip install --no-warn-script-location torch==2.11 torchaudio==2.11 torchvision==0.26 --index-url https://download.pytorch.org/whl/cu128
+        "%ENV_DIR%\python.exe" -m uv pip install --python "%ENV_DIR%\python.exe" torch==2.11 torchaudio==2.11 torchvision==0.26 --index-url https://download.pytorch.org/whl/cu128
 )
 if errorlevel 1 exit /b 1
 
-"%ENV_DIR%\python.exe" -m pip install --no-warn-script-location torchcodec==0.11 --index-url https://download.pytorch.org/whl/cpu
+"%ENV_DIR%\python.exe" -m uv pip install --python "%ENV_DIR%\python.exe" torchcodec==0.11 --index-url https://download.pytorch.org/whl/cpu
 if errorlevel 1 exit /b 1
 
-"%ENV_DIR%\python.exe" -m pip install --no-warn-script-location -r "%PRINCIPAL%\requirements.txt" -c "%PRINCIPAL%\constraints.txt"
+"%ENV_DIR%\python.exe" -m uv pip install --python "%ENV_DIR%\python.exe" -r "%PRINCIPAL%\requirements.txt" -c "%PRINCIPAL%\constraints.txt" --override "%PRINCIPAL%\overrides.txt"
 if errorlevel 1 exit /b 1
 
 echo Dependencies installed.

@@ -90,12 +90,15 @@ def filename_template_accordion():
         template_input = gr.Textbox(
             label="Шаблон имени файла",
             value=current_template,
+            # Gradio 6 рендерит info своим markdown: два одиночных «_» в одной
+            # строке становятся курсивом. Перенос строки разрывает пару,
+            # пример в backticks — единообразно со списком ключей выше.
             info="Доступные ключи: "
             "`{PITCH_SHIFT}`, `{AUDIO_NAME}`, `{MODEL}`, `{SPEAKER}`. "
             "Опциональные разделители: `{ }` (пробел) и `{_}` (нижнее подчёркивание) — "
             "если после подстановки оказались по краям имени — убираются. "
-            "Сохраняется нажатием кнопки конвертации. "
-            "Пример: {PITCH_SHIFT}{ }{AUDIO_NAME} - {MODEL}{_}{SPEAKER}.",
+            "Сохраняется нажатием кнопки конвертации.\n"
+            "Пример: `{PITCH_SHIFT}{ }{AUDIO_NAME} - {MODEL}{_}{SPEAKER}`.",
         )
 
     def _reload_template():

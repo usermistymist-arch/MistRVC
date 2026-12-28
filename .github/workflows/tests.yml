@@ -5,6 +5,7 @@ on:
     paths:
       - 'requirements.txt'
       - 'constraints.txt'
+      - 'overrides.txt'
       - 'assets/**'
       - 'app.py'
       - 'gradio_ui/**'
@@ -14,6 +15,7 @@ on:
     paths:
       - 'requirements.txt'
       - 'constraints.txt'
+      - 'overrides.txt'
       - 'assets/**'
       - 'app.py'
       - 'gradio_ui/**'
@@ -44,6 +46,32 @@ jobs:
       with:
         python-version: ${{ matrix.python-version }}
 
+    - name: Check gradio pin sync (requirements vs overrides)
+      run: |
+        python3 - <<'PY'
+        """Пин gradio обязан совпадать в requirements.txt и overrides.txt.
+
+        uv-override подменяет и прямое требование, поэтому расхождение не
+        падает на резолве: молча ставится версия из overrides.txt.
+        """
+        from pathlib import Path
+
+
+        def pin(path):
+            lines = [
+                line.strip()
+                for line in Path(path).read_text(encoding="utf-8").splitlines()
+                if line.strip().startswith("gradio==")
+            ]
+            assert len(lines) == 1, (path, lines)
+            return lines[0]
+
+
+        req, ovr = pin("requirements.txt"), pin("overrides.txt")
+        assert req == ovr, f"requirements: {req}, overrides: {ovr}"
+        print("gradio pin sync OK:", req)
+        PY
+
     - name: Install ffmpeg
       run: |
         sudo apt-get update
@@ -53,7 +81,7 @@ jobs:
       uses: actions/cache@v6
       with:
         path: ~/.cache/uv
-        key: uv-${{ runner.os }}-py${{ matrix.python-version }}-${{ hashFiles('requirements.txt', 'constraints.txt') }}
+        key: uv-${{ runner.os }}-py${{ matrix.python-version }}-${{ hashFiles('requirements.txt', 'constraints.txt', 'overrides.txt') }}
         restore-keys: |
           uv-${{ runner.os }}-py${{ matrix.python-version }}-
 
@@ -62,7 +90,7 @@ jobs:
         pip install --no-cache-dir uv
         # Версии зеркалят локальную установку (install-MistRVC.bat/.sh) и code_linter.yml
         uv pip install torch==2.11 torchaudio==2.11 torchvision==0.26 torchcodec==0.11 --index-url https://download.pytorch.org/whl/cpu -q --system
-        uv pip install -r requirements.txt -c constraints.txt -q --system
+        uv pip install -r requirements.txt -c constraints.txt --override overrides.txt -q --system
 
     - name: Unit test DSP (noise gate, silence round-trip)
       run: |
@@ -882,6 +910,7 @@ jobs:
         css = style["value"]
         assert css.startswith("<style>") and css.endswith("</style>"), css
         assert ".prose{display:none !important}" in css, css
+        assert ".info-text{display:none !important}" in css, css
         # Слот исключён из скрытия: иначе эффект спрятал бы сам себя и не отключился бы.
         assert "#cheat-style" in css, css
         assert label["value"] == "Деактивировать" and label_of(code) == "Деактивировать"

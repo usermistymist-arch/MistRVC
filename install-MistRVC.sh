@@ -96,22 +96,25 @@ install_dependencies() {
     echo "Installing dependencies. This may take a while..."
     local env_python="$ENV_DIR/bin/python"
 
-    "$env_python" -m pip install --no-warn-script-location --upgrade pip "setuptools<82"
+    # uv вместо pip: только он умеет --override, которым обходится
+    # жёсткий пин gradio у PolUVR (см. overrides.txt).
+    "$env_python" -m pip install --no-warn-script-location --upgrade pip "setuptools<82" uv
 
     if [ "$TORCH_DEVICE" = "cuda" ]; then
         echo "Installing PyTorch (CUDA, cu128)..."
-        "$env_python" -m pip install --no-warn-script-location torch==2.11 torchaudio==2.11 torchvision==0.26 torchcodec==0.11 \
+        "$env_python" -m uv pip install --python "$env_python" torch==2.11 torchaudio==2.11 torchvision==0.26 torchcodec==0.11 \
             --index-url https://download.pytorch.org/whl/cu128
     elif [ "$OS_NAME" = "Linux" ]; then
         echo "Installing PyTorch (CPU)..."
-        "$env_python" -m pip install --no-warn-script-location torch==2.11 torchaudio==2.11 torchvision==0.26 torchcodec==0.11 \
+        "$env_python" -m uv pip install --python "$env_python" torch==2.11 torchaudio==2.11 torchvision==0.26 torchcodec==0.11 \
             --index-url https://download.pytorch.org/whl/cpu
     else
         echo "Installing PyTorch (CPU/MPS)..."
-        "$env_python" -m pip install --no-warn-script-location torch==2.11 torchaudio==2.11 torchvision==0.26 torchcodec==0.11 --index-url https://download.pytorch.org/whl/cpu
+        "$env_python" -m uv pip install --python "$env_python" torch==2.11 torchaudio==2.11 torchvision==0.26 torchcodec==0.11 --index-url https://download.pytorch.org/whl/cpu
     fi
 
-    "$env_python" -m pip install --no-warn-script-location -r "$PRINCIPAL/requirements.txt" -c "$PRINCIPAL/constraints.txt"
+    "$env_python" -m uv pip install --python "$env_python" -r "$PRINCIPAL/requirements.txt" -c "$PRINCIPAL/constraints.txt" \
+        --override "$PRINCIPAL/overrides.txt"
     echo "Dependencies installed."
     echo
 }

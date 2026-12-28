@@ -8,7 +8,10 @@ import gradio as gr
 
 from assets.paths import LOADED_AUDIO_DIR, RVC_OUTPUT_DIR
 from gradio_ui.common import (
+    INPUT_AUDIO_BUTTONS,
+    OUTPUT_AUDIO_BUTTONS,
     OUTPUT_FORMATS,
+    audio_waveform_options,
     conversion_settings,
     list_loaded_audio,
     loaded_audio_select,
@@ -270,7 +273,12 @@ def _single_conversion_tab():
 
         with gr.Column(scale=2, variant="panel"):
             with gr.Column() as upload_file:
-                local_file = gr.Audio(label="Аудио", type="filepath")
+                local_file = gr.Audio(
+                    label="Входное аудио",
+                    type="filepath",
+                    buttons=INPUT_AUDIO_BUTTONS,
+                    waveform_options=audio_waveform_options(),
+                )
 
             with gr.Column(visible=False) as enter_local_file:
                 song_input = gr.Textbox(
@@ -295,9 +303,11 @@ def _single_conversion_tab():
             scale=2,
         )
         converted_voice = gr.Audio(
-            label="Преобразованный голос",
+            label="Выходное аудио",
             interactive=False,
             scale=9,
+            buttons=OUTPUT_AUDIO_BUTTONS,
+            waveform_options=audio_waveform_options(),
         )
         with gr.Column(min_width=160):
             output_format = gr.Dropdown(
@@ -312,7 +322,7 @@ def _single_conversion_tab():
     local_file.change(
         process_file_upload,
         inputs=local_file,
-        outputs=[song_input, local_file],
+        outputs=[song_input],
         api_name=False,
     )
     local_file.change(

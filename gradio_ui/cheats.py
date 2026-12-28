@@ -15,12 +15,12 @@ _CODES = {
     "bd4049270183c2f65cd7d6611ec09881e393ba18d08e137c8083462330115ae7": "no_info",
 }
 
-# Разметка Gradio 5.35: info компонента — <div><span class="md prose">,
-# gr.Markdown — div.prose, gr.HTML — div.html-container > div.prose.
+# Разметка Gradio 6: info компонента — div.info-text (js/atoms/src/Info.svelte),
+# gr.Markdown — div.prose, gr.HTML — div.html-container.
 _CSS = {
     "no_info": (
+        ".info-text{display:none !important}"
         ".prose{display:none !important}"
-        "div:has(> span.md.prose){display:none !important}"
         ".html-container{display:none !important}"
         "#cheat-style .prose,#cheat-style .html-container{display:block !important}"
     ),
